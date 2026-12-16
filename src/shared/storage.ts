@@ -1,18 +1,32 @@
-import type { ExtensionSettings, GifConversionOptions, RecentJobRecord } from './types.js';
+import type {
+  ExtensionSettings,
+  GifConversionOptions,
+  GifPlaybackMode,
+  RecentColorRecord,
+  RecentJobRecord,
+} from './types.js';
 
 export const SETTINGS_STORAGE_KEY = 'extools_settings_v1';
 export const HISTORY_STORAGE_KEY = 'extools_history_v1';
+export const COLORS_STORAGE_KEY = 'extools_colors_v1';
 const LEGACY_SETTINGS_KEY = 'contextcraft_settings_v1';
 export const MAX_HISTORY_ITEMS = 8;
+export const MAX_RECENT_COLORS = 6;
 
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const VALID_PLAYBACK_MODES = new Set<GifPlaybackMode>(['normal', 'reverse', 'boomerang']);
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   enabledActions: {
     'video-save-gif': true,
     'video-save-gif-capped': true,
     'video-save-gif-custom': true,
+    'video-grab-frame': true,
     'image-copy-png': true,
+    'image-save-png': true,
+    'image-save-jpg': true,
+    'utility-clean-link': true,
+    'utility-pick-color': true,
   },
   gifDefaults: {
     fps: 15,
@@ -25,6 +39,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   imageShelf: {
     enabled: true,
     autoDetectNativeCopy: true,
+    compressCapMb: 10,
   },
   detectOverlayVideos: true,
   enableVideoDropZone: true,
@@ -67,6 +82,13 @@ export function sanitizeGifOptions(
     maxBytes = clampInt(raw.maxBytes, 10_000, 500 * 1024 * 1024, 50 * 1024 * 1024);
   }
 
+  const speed = clampFloat(raw?.speed, 0.25, 4, 1);
+  const rawMode = raw?.playbackMode;
+  const playbackMode: GifPlaybackMode =
+    typeof rawMode === 'string' && VALID_PLAYBACK_MODES.has(rawMode as GifPlaybackMode)
+      ? (rawMode as GifPlaybackMode)
+      : 'normal';
+
   return {
     fps: clampInt(raw?.fps, 5, 24, DEFAULT_SETTINGS.gifDefaults.fps),
     maxWidth: clampInt(raw?.maxWidth, 0, 1920, DEFAULT_SETTINGS.gifDefaults.maxWidth),
@@ -75,6 +97,8 @@ export function sanitizeGifOptions(
       typeof raw?.dither === 'boolean' ? raw.dither : DEFAULT_SETTINGS.gifDefaults.dither,
     startTimeSec,
     endTimeSec,
+    speed,
+    playbackMode,
     maxBytes,
     filename: sanitizeGifFilename(raw?.filename ?? fallbackFilename),
   };
@@ -126,6 +150,12 @@ export function mergeSettings(
         typeof rawShelf?.autoDetectNativeCopy === 'boolean'
           ? rawShelf.autoDetectNativeCopy
           : DEFAULT_SETTINGS.imageShelf.autoDetectNativeCopy,
+      compressCapMb: clampInt(
+        rawShelf?.compressCapMb,
+        1,
+        50,
+        DEFAULT_SETTINGS.imageShelf.compressCapMb
+      ),
     },
     detectOverlayVideos:
       typeof stored.detectOverlayVideos === 'boolean'
@@ -214,6 +244,31 @@ export async function addRecentJob(record: RecentJobRecord): Promise<void> {
   await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: updated });
 }
 
+export async function getRecentColors(): Promise<RecentColorRecord[]> {
+  const result = await chrome.storage.local.get(COLORS_STORAGE_KEY);
+  const list = result[COLORS_STORAGE_KEY];
+  return Array.isArray(list) ? (list as RecentColorRecord[]) : [];
+}
+
+export async function addRecentColor(record: RecentColorRecord): Promise<RecentColorRecord[]> {
+  const normalizedHex = record.hex.trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/i.test(normalizedHex)) {
+    return await getRecentColors();
+  }
+  const existing = await getRecentColors();
+  const nextRecord: RecentColorRecord = {
+    hex: normalizedHex,
+    rgb: record.rgb.trim(),
+    createdAt: record.createdAt || Date.now(),
+  };
+  const updated = [
+    nextRecord,
+    ...existing.filter((c) => c.hex.toLowerCase() !== normalizedHex),
+  ].slice(0, MAX_RECENT_COLORS);
+  await chrome.storage.local.set({ [COLORS_STORAGE_KEY]: updated });
+  return updated;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 b';
   if (bytes < 1024) return `${Math.round(bytes)} b`;
@@ -247,10 +302,22 @@ export function sanitizeGifFilename(raw: string, fallback = 'clip'): string {
   return `${base}.gif`;
 }
 
-export function sanitizePngFilename(raw: string, fallback = 'image'): string {
+export function sanitizeImageFilename(
+  raw: string,
+  ext: 'png' | 'jpg' | 'webp' = 'png',
+  fallback = 'image'
+): string {
   const withoutExt = String(raw || '').replace(/\.(png|jpe?g|webp|avif|gif|bmp|svg)$/i, '');
   const base = sanitizeFilename(withoutExt, fallback);
-  return `${base}.png`;
+  return `${base}.${ext}`;
+}
+
+export function sanitizePngFilename(raw: string, fallback = 'image'): string {
+  return sanitizeImageFilename(raw, 'png', fallback);
+}
+
+export function sanitizeJpgFilename(raw: string, fallback = 'image'): string {
+  return sanitizeImageFilename(raw, 'jpg', fallback);
 }
 
 function deriveMediaStem(srcUrl?: string, pageUrl?: string, fallback = 'clip'): string {
@@ -285,4 +352,8 @@ export function deriveGifFilename(srcUrl?: string, pageUrl?: string): string {
 
 export function derivePngFilename(srcUrl?: string, pageUrl?: string): string {
   return `${deriveMediaStem(srcUrl, pageUrl, 'image')}.png`;
+}
+
+export function deriveJpgFilename(srcUrl?: string, pageUrl?: string): string {
+  return `${deriveMediaStem(srcUrl, pageUrl, 'image')}.jpg`;
 }

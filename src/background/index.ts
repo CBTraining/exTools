@@ -1,7 +1,9 @@
 import { createActionRegistry } from '../actions/index.js';
+import type { ActionExecutionContext } from '../actions/types.js';
 import {
   DROP_VIDEO_PORT_NAME,
   type BackgroundMessage,
+  type ContentMessage,
   type PopupStateResponse,
 } from '../shared/messages.js';
 import {
@@ -10,12 +12,15 @@ import {
   isPopupSender,
 } from '../shared/security.js';
 import {
+  addRecentColor,
+  getRecentColors,
   getRecentJobs,
   getSettings,
   onSettingsChanged,
   resetSettings,
   saveSettings,
 } from '../shared/storage.js';
+import { cleanTrackingUrl } from '../shared/url-cleaner.js';
 import { ImageShelfManager } from './image-shelf-manager.js';
 import { GifJobManager } from './job-manager.js';
 
@@ -23,14 +28,71 @@ const jobManager = new GifJobManager();
 const imageShelfManager = new ImageShelfManager();
 let settingsWriteQueue: Promise<void> = Promise.resolve();
 
+async function sendToTopFrameWithInject(
+  tabId: number,
+  message: ContentMessage
+): Promise<void> {
+  try {
+    await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+  } catch {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [0] },
+        files: ['content.js'],
+      });
+      await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+    } catch {
+      // Tab may not allow scripting (e.g., chrome:// pages)
+    }
+  }
+}
+
+async function handleCopyCleanLink(ctx: ActionExecutionContext): Promise<void> {
+  const tabId = ctx.tab.id;
+  if (tabId === undefined) return;
+  const targetUrl = ctx.info.linkUrl || ctx.info.pageUrl || ctx.tab.url;
+  if (!targetUrl) return;
+
+  const result = cleanTrackingUrl(targetUrl);
+  const label = result.changed
+    ? `Copied clean link · removed ${result.removedCount} tracker${result.removedCount === 1 ? '' : 's'}`
+    : 'Link already clean · copied';
+  const detail = result.changed
+    ? `Stripped ${result.removedParams.slice(0, 4).join(', ')}${result.removedParams.length > 4 ? '…' : ''}`
+    : result.cleanUrl;
+
+  await sendToTopFrameWithInject(tabId, {
+    type: 'COPY_TEXT_TO_CLIPBOARD',
+    text: result.cleanUrl,
+    label,
+    detail,
+    category: 'link',
+  });
+}
+
+async function handlePickColor(ctx: ActionExecutionContext): Promise<void> {
+  const tabId = ctx.tab.id;
+  if (tabId === undefined) return;
+  await sendToTopFrameWithInject(tabId, {
+    type: 'OPEN_EYE_DROPPER',
+  });
+}
+
 const registry = createActionRegistry({
   videoToGif: {
     startInstantConversion: (ctx, mode) =>
       jobManager.startInstantConversion(ctx, mode),
     openCustomModal: (ctx) => jobManager.openCustomModal(ctx),
+    grabVideoFrame: (ctx) => imageShelfManager.grabVideoFrameFromContextMenu(ctx),
   },
   imageShelf: {
     copyImageAsPng: (ctx) => imageShelfManager.copyImageAsPngFromContextMenu(ctx),
+    saveImageAsFormat: (ctx, format) =>
+      imageShelfManager.saveImageAsFormatFromContextMenu(ctx, format),
+  },
+  utilities: {
+    copyCleanLink: handleCopyCleanLink,
+    pickColor: handlePickColor,
   },
 });
 
@@ -158,6 +220,19 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
 
+      case 'DROP_IMAGE_BASE64': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) return false;
+        void imageShelfManager.handleDroppedImage(
+          tabId,
+          rawMessage.mode,
+          rawMessage.mimeType,
+          rawMessage.base64Data,
+          rawMessage.filename
+        );
+        return false;
+      }
+
       case 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE': {
         const tabId = sender.tab?.id;
         if (tabId === undefined) return false;
@@ -169,21 +244,26 @@ chrome.runtime.onMessage.addListener(
 
       case 'GET_ACTIVE_IMAGE_SHELF': {
         if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
-          sendResponse({ payload: null });
+          sendResponse({ state: { items: [], activeToken: null } });
           return false;
         }
         void imageShelfManager
-          .getActiveShelf()
-          .then((payload) => sendResponse({ payload }));
+          .getActiveShelfState()
+          .then((state) => sendResponse({ state }));
         return true;
       }
 
-      case 'GET_DROP_ZONE_ENABLED': {
+      case 'GET_DROP_ZONE_CONFIG': {
         if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
-          sendResponse({ enabled: false });
+          sendResponse({ enabled: false, imageCompressCapMb: 10 });
           return false;
         }
-        void getSettings().then((s) => sendResponse({ enabled: s.enableVideoDropZone }));
+        void getSettings().then((s) =>
+          sendResponse({
+            enabled: s.enableVideoDropZone,
+            imageCompressCapMb: s.imageShelf.compressCapMb,
+          })
+        );
         return true;
       }
 
@@ -198,6 +278,13 @@ chrome.runtime.onMessage.addListener(
         return true;
       }
 
+      case 'SELECT_SHELF_ITEM': {
+        if (sender.tab?.id !== undefined) {
+          void imageShelfManager.selectShelfItem(rawMessage.shelfToken);
+        }
+        return false;
+      }
+
       case 'DISMISS_IMAGE_SHELF': {
         if (sender.tab?.id !== undefined) {
           void imageShelfManager.dismissShelf(rawMessage.shelfToken);
@@ -205,19 +292,43 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
 
+      case 'CLEAR_ALL_IMAGE_SHELF': {
+        if (sender.tab?.id !== undefined) {
+          void imageShelfManager.clearAllShelf();
+        }
+        return false;
+      }
+
+      case 'COLOR_PICKED': {
+        const isAllowed =
+          sender.tab?.id !== undefined || isPopupSender(sender, runtimeId, popupPrefix);
+        if (!isAllowed) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        void addRecentColor({
+          hex: rawMessage.hex,
+          rgb: rawMessage.rgb,
+          createdAt: Date.now(),
+        }).then((recentColors) => sendResponse({ ok: true, recentColors }));
+        return true;
+      }
+
       case 'GET_POPUP_STATE': {
         if (!isPopupSender(sender, runtimeId, popupPrefix)) {
           return false;
         }
         void (async () => {
-          const [settings, recentJobs] = await Promise.all([
+          const [settings, recentJobs, recentColors] = await Promise.all([
             getSettings(),
             getRecentJobs(),
+            getRecentColors(),
           ]);
           const response: PopupStateResponse = {
             settings,
             actions: registry.getDescriptors(settings),
             recentJobs,
+            recentColors,
           };
           sendResponse(response);
         })();

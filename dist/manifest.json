@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "exTools",
   "short_name": "exTools",
-  "version": "1.1.1",
-  "description": "Minimal right-click tools for the web. Convert videos to gif (including under 50mb) and drag copied images out as png.",
+  "version": "1.2.0",
+  "description": "Minimal local right-click & drop tools: video to gif (trim, speed, reverse/boomerang, <50mb), video frame grab, PNG/JPG saver & draggable PNG stack, link cleaner, and eyedropper.",
   "permissions": [
     "contextMenus",
     "downloads",

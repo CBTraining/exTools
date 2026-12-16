@@ -6,13 +6,15 @@ export interface VideoToGifHandlers {
     mode: 'standard' | 'capped'
   ) => Promise<void>;
   openCustomModal: (ctx: ActionExecutionContext) => Promise<void>;
+  grabVideoFrame: (ctx: ActionExecutionContext) => Promise<void>;
 }
 
 /**
  * Modular right-click action pack for html5 videos:
  *  - Save as gif (instant, smart defaults)
  *  - Save as gif (under 50mb) (instant, strict adaptive size cap)
- *  - Save as gif (custom...) (interactive trim, fps, resolution & size cap overlay)
+ *  - Save as gif (custom...) (interactive trim, speed, reverse/boomerang, fps, width & size cap)
+ *  - Grab video frame as png (instant lossless PNG capture -> draggable top-right dock)
  */
 export function createVideoToGifModule(
   handlers: VideoToGifHandlers
@@ -20,7 +22,7 @@ export function createVideoToGifModule(
   return {
     id: 'video-to-gif',
     name: 'Video to gif',
-    description: 'Right-click any video to convert and save it as a gif.',
+    description: 'Right-click any video to convert to gif or grab the current frame.',
     actions: [
       {
         id: 'video-save-gif',
@@ -49,11 +51,21 @@ export function createVideoToGifModule(
         id: 'video-save-gif-custom',
         getTitle: () => 'Save as gif (custom...)',
         description:
-          'Open an interactive overlay on the page to trim start/end time, choose frame rate, width, quality, and custom size cap.',
+          'Open an interactive overlay to trim, change speed, reverse or boomerang, and tune quality or size cap.',
         contexts: ['video'],
         defaultEnabled: true,
         supportsOverlayVideo: true,
         execute: (ctx) => handlers.openCustomModal(ctx),
+      },
+      {
+        id: 'video-grab-frame',
+        getTitle: () => 'Grab video frame as png',
+        description:
+          'Capture the exact current video frame as a lossless png and open it in the draggable top-right dock.',
+        contexts: ['video'],
+        defaultEnabled: true,
+        supportsOverlayVideo: true,
+        execute: (ctx) => handlers.grabVideoFrame(ctx),
       },
     ],
   };

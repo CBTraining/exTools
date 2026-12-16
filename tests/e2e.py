@@ -155,7 +155,14 @@ def run_e2e():
             assert "Save as gif" in titles
             assert "Save as gif (under 50mb)" in titles
             assert "Save as gif (custom...)" in titles
+            assert "Grab video frame as png" in titles
             assert "Copy image as png" in titles
+            assert "Save image as png" in titles
+            assert "Save image as jpg" in titles
+            assert "Copy clean link" in titles
+            assert "Pick color" in titles
+            assert popup.locator("#pickColorBtn").is_visible()
+            assert popup.locator("#imageCompressCapMb").input_value() == "10"
 
             design_ok = popup.evaluate(
                 """() => {
@@ -171,7 +178,7 @@ def run_e2e():
             assert design_ok["ok"], f"Design check failed: {design_ok}"
             popup_font = popup.evaluate("() => getComputedStyle(document.body).fontFamily")
             assert "system-ui" in popup_font, f"Expected system-ui font, got: {popup_font}"
-            print(f"[E2E] Popup design invariants & native system font verified ({popup_font})!")
+            print(f"[E2E] Popup design invariants, 9 actions & native system font verified ({popup_font})!")
 
             # Update size cap to 15mb and verify dynamic menu label updates
             popup.fill("#sizeCapMb", "15")
@@ -572,6 +579,177 @@ def run_e2e():
             drop_bytes = drop_gif.read_bytes()
             assert drop_bytes[:6] == b"GIF89a" and drop_bytes[-1] == 0x3B
             print(f"[E2E] Chunked dropped-video stream verified at original size: {stream_result}")
+
+            # 8) Verify Grab video frame as png -> lands in top-right draggable PNG dock,
+            #    then copy another image -> verify multi-item stack persistence in chrome.storage.session!
+            sw.evaluate(
+                """async ({ tabId, pageUrl }) => {
+                  const tab = await chrome.tabs.get(tabId);
+                  chrome.contextMenus.onClicked.dispatch(
+                    {
+                      menuItemId: 'overlay::video-grab-frame',
+                      editable: false,
+                      pageUrl,
+                      frameId: 0,
+                    },
+                    tab
+                  );
+                }""",
+                {"tabId": tab_id, "pageUrl": f"http://127.0.0.1:{port}/index.html"},
+            )
+            page.wait_for_selector("#extools-image-dock-host", timeout=10000)
+
+            # Copy sample image onto the stack too -> should now have 2 stacked items!
+            sw.evaluate(
+                """async ({ tabId, imgDataUrl, pageUrl }) => {
+                  const tab = await chrome.tabs.get(tabId);
+                  chrome.contextMenus.onClicked.dispatch(
+                    {
+                      menuItemId: 'image-copy-png',
+                      editable: false,
+                      mediaType: 'image',
+                      srcUrl: imgDataUrl,
+                      pageUrl,
+                      frameId: 0,
+                    },
+                    tab
+                  );
+                }""",
+                {
+                    "tabId": tab_id,
+                    "imgDataUrl": img_data_url,
+                    "pageUrl": f"http://127.0.0.1:{port}/index.html",
+                },
+            )
+            stack_info = []
+            for _ in range(30):
+                stack_info = sw.evaluate(
+                    """async () => {
+                      const res = await chrome.storage.session.get('extools_shelf_stack_v2');
+                      const stack = res['extools_shelf_stack_v2'];
+                      if (!stack || !Array.isArray(stack.items)) return [];
+                      return stack.items.map(i => ({ filename: i.filename, w: i.width, h: i.height, fp: i.fingerprint }));
+                    }"""
+                )
+                if len(stack_info) == 2:
+                    break
+                time.sleep(0.15)
+            assert len(stack_info) == 2, f"Expected 2 items in PNG stack, got {stack_info}"
+            print(f"[E2E] Grab video frame + multi-item PNG stack verified ({len(stack_info)} stacked items)!")
+
+            # 9) Verify Save image as jpg downloads a real JPEG file (FF D8 FF magic bytes)
+            before_files_jpg = set(download_dir.iterdir())
+            sw.evaluate(
+                """async ({ tabId, imgDataUrl, pageUrl }) => {
+                  const tab = await chrome.tabs.get(tabId);
+                  chrome.contextMenus.onClicked.dispatch(
+                    {
+                      menuItemId: 'image-save-jpg',
+                      editable: false,
+                      mediaType: 'image',
+                      srcUrl: imgDataUrl,
+                      pageUrl,
+                      frameId: 0,
+                    },
+                    tab
+                  );
+                }""",
+                {
+                    "tabId": tab_id,
+                    "imgDataUrl": img_data_url,
+                    "pageUrl": f"http://127.0.0.1:{port}/index.html",
+                },
+            )
+            new_jpg = None
+            for _ in range(60):
+                diff = [
+                    f for f in (set(download_dir.iterdir()) - before_files_jpg)
+                    if not f.name.endswith(".crdownload") and f.stat().st_size > 0
+                ]
+                if diff:
+                    new_jpg = diff[0]
+                    break
+                time.sleep(0.15)
+            assert new_jpg is not None, f"Expected downloaded JPEG file, found {[f.name for f in download_dir.iterdir()]}"
+            jpg_bytes = new_jpg.read_bytes()
+            assert jpg_bytes[:3] == b"\xff\xd8\xff", f"Invalid JPEG header: {jpg_bytes[:4]!r}"
+            print(f"[E2E] Save image as jpg verified: {new_jpg.name} ({len(jpg_bytes):,} bytes)")
+
+            # 10) Verify Copy clean link runs cleanly and displays toast
+            sw.evaluate(
+                """async ({ tabId, pageUrl }) => {
+                  const tab = await chrome.tabs.get(tabId);
+                  chrome.contextMenus.onClicked.dispatch(
+                    {
+                      menuItemId: 'utility-clean-link',
+                      editable: false,
+                      linkUrl: 'https://example.com/watch?v=12345&utm_source=twitter&fbclid=abc&si=xyz',
+                      pageUrl,
+                      frameId: 0,
+                    },
+                    tab
+                  );
+                }""",
+                {"tabId": tab_id, "pageUrl": f"http://127.0.0.1:{port}/index.html"},
+            )
+            page.wait_for_selector("#extools-toast-host", timeout=8000)
+            print("[E2E] Copy clean link action verified!")
+
+            # 11) Verify Boomerang + 2x speed GIF conversion
+            boom_res = sw.evaluate(
+                """async ({ tabId, srcUrl }) => {
+                  const capture = await chrome.tabs.sendMessage(tabId, {
+                    type: 'CAPTURE_VIDEO_IN_PAGE',
+                    jobId: 'e2e_boom_src',
+                    fallbackSrcUrl: srcUrl,
+                    options: {
+                      fps: 12,
+                      maxWidth: 240,
+                      maxColors: 128,
+                      dither: true,
+                      startTimeSec: 0,
+                      endTimeSec: 1.2,
+                      speed: 2,
+                      playbackMode: 'boomerang',
+                      filename: 'boomerang.gif',
+                    },
+                  });
+                  if (!capture || !capture.ok) throw new Error('Boomerang capture failed');
+                  const result = await new Promise((resolve, reject) => {
+                    const listener = (msg) => {
+                      if (msg && msg.type === 'OFFSCREEN_JOB_COMPLETE' && msg.jobId === 'e2e_boom') {
+                        chrome.runtime.onMessage.removeListener(listener);
+                        resolve(msg);
+                      } else if (msg && msg.type === 'OFFSCREEN_JOB_ERROR' && msg.jobId === 'e2e_boom') {
+                        chrome.runtime.onMessage.removeListener(listener);
+                        reject(new Error(msg.error));
+                      }
+                    };
+                    chrome.runtime.onMessage.addListener(listener);
+                    chrome.runtime.sendMessage({
+                      type: 'OFFSCREEN_CONVERT_VIDEO_BASE64',
+                      jobId: 'e2e_boom',
+                      mimeType: capture.mimeType,
+                      base64Data: capture.base64Data,
+                      options: {
+                        fps: 12,
+                        maxWidth: 240,
+                        maxColors: 128,
+                        dither: true,
+                        startTimeSec: 0,
+                        endTimeSec: 1.2,
+                        speed: 2,
+                        playbackMode: 'boomerang',
+                        filename: 'boomerang.gif',
+                      },
+                    });
+                  });
+                  return { frames: result.frames, bytes: result.bytes };
+                }""",
+                {"tabId": tab_id, "srcUrl": video_info["url"]},
+            )
+            assert boom_res["bytes"] > 100 and boom_res["frames"] >= 4
+            print(f"[E2E] Boomerang 2x GIF verified: {boom_res}")
 
             context.close()
             print("[E2E] ALL CHECKS PASSED!")

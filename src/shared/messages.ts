@@ -2,8 +2,9 @@ import type {
   ActionDescriptor,
   ExtensionSettings,
   GifConversionOptions,
-  ImageShelfPayload,
+  ImageShelfState,
   JobProgressUpdate,
+  RecentColorRecord,
   RecentJobRecord,
   VideoTargetMetadata,
 } from './types.js';
@@ -34,6 +35,13 @@ export type BackgroundMessage =
       suggestedFilename?: string;
     }
   | {
+      type: 'DROP_IMAGE_BASE64';
+      mode: 'png' | 'compress';
+      mimeType: string;
+      base64Data: string;
+      filename: string;
+    }
+  | {
       type: 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE';
       suggestedFilename?: string;
     }
@@ -42,14 +50,26 @@ export type BackgroundMessage =
       shelfToken: string;
     }
   | {
+      type: 'SELECT_SHELF_ITEM';
+      shelfToken: string;
+    }
+  | {
       type: 'DISMISS_IMAGE_SHELF';
       shelfToken: string;
+    }
+  | {
+      type: 'CLEAR_ALL_IMAGE_SHELF';
     }
   | {
       type: 'GET_ACTIVE_IMAGE_SHELF';
     }
   | {
-      type: 'GET_DROP_ZONE_ENABLED';
+      type: 'GET_DROP_ZONE_CONFIG';
+    }
+  | {
+      type: 'COLOR_PICKED';
+      hex: string;
+      rgb: string;
     }
   | {
       type: 'GET_POPUP_STATE';
@@ -87,9 +107,12 @@ export type BackgroundMessage =
       requestId: string;
       ok: boolean;
       pngBase64?: string;
+      mimeType?: string;
+      ext?: 'png' | 'jpg' | 'webp';
       width?: number;
       height?: number;
       bytes?: number;
+      originalBytes?: number;
       fingerprint?: string;
       error?: string;
     };
@@ -97,6 +120,10 @@ export type BackgroundMessage =
 export type ContentMessage =
   | {
       type: 'INSPECT_RIGHT_CLICKED_VIDEO';
+      fallbackSrcUrl?: string;
+    }
+  | {
+      type: 'CAPTURE_VIDEO_FRAME_IN_PAGE';
       fallbackSrcUrl?: string;
     }
   | {
@@ -121,12 +148,23 @@ export type ContentMessage =
     }
   | {
       type: 'SHOW_IMAGE_SHELF';
-      payload: ImageShelfPayload;
+      state: ImageShelfState;
       writeToClipboard: boolean;
     }
   | {
       type: 'HIDE_IMAGE_SHELF';
       shelfToken?: string;
+    }
+  | {
+      type: 'COPY_TEXT_TO_CLIPBOARD';
+      text: string;
+      label: string;
+      detail?: string;
+      category?: string;
+      accentColor?: string;
+    }
+  | {
+      type: 'OPEN_EYE_DROPPER';
     };
 
 export type OffscreenMessage =
@@ -165,12 +203,28 @@ export type OffscreenMessage =
       requestId: string;
       imageUrl: string;
       includeCredentials: boolean;
+      format?: 'png' | 'jpg';
     }
   | {
       type: 'OFFSCREEN_CONVERT_IMAGE_BASE64';
       requestId: string;
       mimeType: string;
       base64Data: string;
+      format?: 'png' | 'jpg';
+    }
+  | {
+      type: 'OFFSCREEN_COMPRESS_IMAGE_BASE64';
+      requestId: string;
+      mimeType: string;
+      base64Data: string;
+      maxBytes: number;
+    }
+  | {
+      type: 'OFFSCREEN_CAPTURE_VIDEO_FRAME';
+      requestId: string;
+      videoUrl: string;
+      includeCredentials: boolean;
+      timeSec: number;
     }
   | {
       type: 'OFFSCREEN_READ_CLIPBOARD_IMAGE';
@@ -180,6 +234,7 @@ export type OffscreenMessage =
       type: 'OFFSCREEN_CREATE_PNG_BLOB_URL';
       requestId: string;
       pngBase64: string;
+      mimeType?: string;
     }
   | {
       type: 'OFFSCREEN_REVOKE_URL';
@@ -211,11 +266,24 @@ export interface PopupStateResponse {
   settings: ExtensionSettings;
   actions: ActionDescriptor[];
   recentJobs: RecentJobRecord[];
+  recentColors: RecentColorRecord[];
 }
 
 export interface InPageCaptureResponse {
   ok: boolean;
   mimeType?: string;
   base64Data?: string;
+  error?: string;
+}
+
+export interface InPageFrameCaptureResponse {
+  ok: boolean;
+  pngBase64?: string;
+  width?: number;
+  height?: number;
+  srcUrl?: string;
+  currentTime?: number;
+  suggestedFilename?: string;
+  tainted?: boolean;
   error?: string;
 }

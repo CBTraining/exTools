@@ -4,6 +4,10 @@ import {
 } from './image-shelf/index.js';
 import { ActionRegistry } from './registry.js';
 import {
+  createUtilitiesModule,
+  type UtilitiesHandlers,
+} from './utilities/index.js';
+import {
   createVideoToGifModule,
   type VideoToGifHandlers,
 } from './video-to-gif/index.js';
@@ -11,6 +15,7 @@ import {
 export interface RegistryDependencies {
   videoToGif: VideoToGifHandlers;
   imageShelf: ImageShelfHandlers;
+  utilities: UtilitiesHandlers;
 }
 
 /**
@@ -21,6 +26,7 @@ export function createActionRegistry(deps: RegistryDependencies): ActionRegistry
 
   registry.registerModule(createVideoToGifModule(deps.videoToGif));
   registry.registerModule(createImageShelfModule(deps.imageShelf));
+  registry.registerModule(createUtilitiesModule(deps.utilities));
 
   return registry;
 }

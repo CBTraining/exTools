@@ -6,16 +6,18 @@ import {
 } from '../shared/messages.js';
 import { isBackgroundSender } from '../shared/security.js';
 import { derivePngFilename } from '../shared/storage.js';
-import type { ImageShelfPayload } from '../shared/types.js';
+import type { ImageShelfState } from '../shared/types.js';
+import { ColorPickerManager } from './color-picker.js';
 import { CustomGifModal } from './custom-modal.js';
 import { ImageDockManager } from './image-dock.js';
 import { ToastManager } from './toast.js';
 import {
-  isDraggingVideoFile,
+  detectDraggedMediaKind,
   VideoDropZoneManager,
 } from './video-drop-zone.js';
 import {
   cancelInPageCapture,
+  captureVideoFrameInPage,
   captureVideoInPage,
   extractVideoMetadata,
   findVideoAtPoint,
@@ -69,6 +71,7 @@ function teardownOrphanedScript(): void {
   window.removeEventListener('dragend', onWindowDropOrEnd, true);
   window.removeEventListener('blur', onWindowDropOrEnd);
   videoDropZone.hide();
+  colorPicker.closePrompt();
 }
 
 /**
@@ -101,11 +104,62 @@ function sendToBackground(msg: BackgroundMessage): void {
   void safeSendMessage(msg);
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand('copy') when document is unfocused
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    (document.body || document.documentElement).appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 const toastManager = new ToastManager((jobId) => {
   sendToBackground({ type: 'CANCEL_JOB', jobId });
 });
 
 const customModal = new CustomGifModal();
+
+const colorPicker = new ColorPickerManager(
+  (hex, rgb) => {
+    void copyTextToClipboard(hex);
+    sendToBackground({ type: 'COLOR_PICKED', hex, rgb });
+    toastManager.update({
+      jobId: `color_${Date.now().toString(36)}`,
+      category: 'color',
+      accentColor: hex,
+      phase: 'done',
+      percent: 100,
+      label: `Copied ${hex}`,
+      detail: rgb || 'Copied hex color to clipboard',
+    });
+  },
+  (message) => {
+    toastManager.update({
+      jobId: `color_err_${Date.now().toString(36)}`,
+      category: 'color',
+      phase: 'error',
+      percent: 0,
+      label: 'Color picker unavailable',
+      error: message,
+    });
+  }
+);
 
 const imageDock = new ImageDockManager(
   (shelfToken) => {
@@ -113,6 +167,12 @@ const imageDock = new ImageDockManager(
   },
   (shelfToken) => {
     sendToBackground({ type: 'DISMISS_IMAGE_SHELF', shelfToken });
+  },
+  (shelfToken) => {
+    sendToBackground({ type: 'SELECT_SHELF_ITEM', shelfToken });
+  },
+  () => {
+    sendToBackground({ type: 'CLEAR_ALL_IMAGE_SHELF' });
   }
 );
 
@@ -170,17 +230,50 @@ async function streamDroppedVideoFile(file: File): Promise<void> {
   }
 }
 
+async function handleDroppedImageFile(
+  file: File,
+  mode: 'png' | 'compress'
+): Promise<void> {
+  if (!isExtensionContextValid()) {
+    teardownOrphanedScript();
+    return;
+  }
+  try {
+    const base64Data = await blobToBase64(file);
+    sendToBackground({
+      type: 'DROP_IMAGE_BASE64',
+      mode,
+      mimeType: file.type || 'image/png',
+      base64Data,
+      filename: file.name || 'dropped_image.png',
+    });
+  } catch {
+    toastManager.update({
+      jobId: `drop_img_err_${Date.now().toString(36)}`,
+      category: 'image',
+      phase: 'error',
+      percent: 0,
+      label: 'Could not read image',
+      error: `Failed to read ${file.name || 'dropped image'}.`,
+    });
+  }
+}
+
 const videoDropZone = new VideoDropZoneManager(
   (file) => {
     void streamDroppedVideoFile(file);
   },
+  (file, mode) => {
+    void handleDroppedImageFile(file, mode);
+  },
   (filename) => {
     toastManager.update({
       jobId: `drop_err_${Date.now().toString(36)}`,
+      category: 'media',
       phase: 'error',
       percent: 0,
       label: 'Unsupported file dropped',
-      error: `${filename} is not a supported video (mp4, mov, webm, mkv).`,
+      error: `${filename} is not a supported video or image.`,
     });
   }
 );
@@ -192,14 +285,16 @@ function onWindowDragStart(): void {
 
 function onWindowDragEnter(event: DragEvent): void {
   if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
-  if (!isDraggingVideoFile(event, internalDragActive)) return;
-  videoDropZone.show();
+  const kind = detectDraggedMediaKind(event, internalDragActive);
+  if (!kind) return;
+  videoDropZone.show(kind);
 }
 
 function onWindowDragOver(event: DragEvent): void {
   if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
-  if (isDraggingVideoFile(event, internalDragActive)) {
-    videoDropZone.show();
+  const kind = detectDraggedMediaKind(event, internalDragActive);
+  if (kind) {
+    videoDropZone.show(kind);
   }
 }
 
@@ -355,7 +450,7 @@ function blobToBase64(blob: Blob): Promise<string> {
       const idx = str.indexOf(',');
       resolve(idx >= 0 ? str.slice(idx + 1) : str);
     };
-    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.onerror = () => reject(new Error('Failed to read file'));
     reader.readAsDataURL(blob);
   });
 }
@@ -441,14 +536,32 @@ function onDocumentCopy(event: ClipboardEvent): void {
 
 function syncActiveShelf(): void {
   if (tornDown) return;
-  void safeSendMessage<{ payload?: ImageShelfPayload | null }>({
+  void safeSendMessage<{ state?: ImageShelfState }>({
     type: 'GET_ACTIVE_IMAGE_SHELF',
   }).then((res) => {
-    if (!res) return;
-    if (res.payload) {
-      imageDock.show(res.payload, false);
+    if (!res?.state) return;
+    if (res.state.items.length > 0) {
+      imageDock.show(res.state, false);
     } else {
       imageDock.hideFromRemote();
+    }
+  });
+}
+
+function syncDropZoneConfig(): void {
+  if (tornDown) return;
+  void safeSendMessage<{ enabled?: boolean; imageCompressCapMb?: number }>({
+    type: 'GET_DROP_ZONE_CONFIG',
+  }).then((res) => {
+    if (!res) return;
+    if (typeof res.enabled === 'boolean') {
+      dropZoneEnabled = res.enabled;
+      if (!dropZoneEnabled) {
+        videoDropZone.hide();
+      }
+    }
+    if (typeof res.imageCompressCapMb === 'number') {
+      videoDropZone.setImageCompressCapMb(res.imageCompressCapMb);
     }
   });
 }
@@ -456,7 +569,7 @@ function syncActiveShelf(): void {
 function onVisibilityChange(): void {
   if (document.visibilityState === 'visible') {
     syncActiveShelf();
-    syncDropZoneSetting();
+    syncDropZoneConfig();
   }
 }
 
@@ -496,6 +609,20 @@ if (isExtensionContextValid()) {
           return false;
         }
 
+        case 'CAPTURE_VIDEO_FRAME_IN_PAGE': {
+          void captureVideoFrameInPage(
+            lastRightClickedVideo,
+            rawMessage.fallbackSrcUrl
+          ).then((res) => {
+            try {
+              sendResponse(res);
+            } catch {
+              // Ignore closed channel
+            }
+          });
+          return true;
+        }
+
         case 'OPEN_CUSTOM_GIF_MODAL': {
           const modalToken = rawMessage.modalToken;
           customModal.open(rawMessage.metadata, rawMessage.settings, (options) => {
@@ -516,13 +643,36 @@ if (isExtensionContextValid()) {
 
         case 'SHOW_IMAGE_SHELF': {
           disarmNativeImageCopyCheck();
-          imageDock.show(rawMessage.payload, rawMessage.writeToClipboard);
+          imageDock.show(rawMessage.state, rawMessage.writeToClipboard);
           sendResponse({ ok: true });
           return false;
         }
 
         case 'HIDE_IMAGE_SHELF': {
           imageDock.hideFromRemote(rawMessage.shelfToken);
+          sendResponse({ ok: true });
+          return false;
+        }
+
+        case 'COPY_TEXT_TO_CLIPBOARD': {
+          void copyTextToClipboard(rawMessage.text).then((ok) => {
+            toastManager.update({
+              jobId: `copy_${Date.now().toString(36)}`,
+              category: rawMessage.category ?? 'link',
+              accentColor: rawMessage.accentColor,
+              phase: ok ? 'done' : 'error',
+              percent: ok ? 100 : 0,
+              label: ok ? rawMessage.label : 'Could not copy to clipboard',
+              detail: ok ? rawMessage.detail : undefined,
+              error: ok ? undefined : 'Clipboard write was blocked on this page.',
+            });
+          });
+          sendResponse({ ok: true });
+          return false;
+        }
+
+        case 'OPEN_EYE_DROPPER': {
+          void colorPicker.start();
           sendResponse({ ok: true });
           return false;
         }
@@ -555,24 +705,10 @@ if (isExtensionContextValid()) {
   );
 }
 
-function syncDropZoneSetting(): void {
-  if (tornDown) return;
-  void safeSendMessage<{ enabled?: boolean }>({
-    type: 'GET_DROP_ZONE_ENABLED',
-  }).then((res) => {
-    if (res && typeof res.enabled === 'boolean') {
-      dropZoneEnabled = res.enabled;
-      if (!dropZoneEnabled) {
-        videoDropZone.hide();
-      }
-    }
-  });
-}
-
-// Sync persistent PNG shelf and video drop-zone preference on top frame
+// Sync persistent PNG stack and media drop-zone preference on top frame
 if (window === window.top) {
   syncActiveShelf();
-  syncDropZoneSetting();
+  syncDropZoneConfig();
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('dragstart', onWindowDragStart, true);
   window.addEventListener('dragenter', onWindowDragEnter, true);

@@ -348,11 +348,21 @@ export class ToastManager {
 
     const iconWrap = document.createElement('div');
     iconWrap.className = 'icon-wrap';
-    iconWrap.appendChild(
-      createGradientSvg(
-        isDone ? 'done' : isError ? 'error' : isCancelled ? 'cancelled' : 'spinner'
-      )
-    );
+    if (update.accentColor && /^#[0-9a-f]{6}$/i.test(update.accentColor)) {
+      const swatch = document.createElement('div');
+      swatch.style.width = '14px';
+      swatch.style.height = '14px';
+      swatch.style.borderRadius = '4px';
+      swatch.style.background = update.accentColor;
+      swatch.style.border = '1px solid rgba(255,255,255,0.35)';
+      iconWrap.appendChild(swatch);
+    } else {
+      iconWrap.appendChild(
+        createGradientSvg(
+          isDone ? 'done' : isError ? 'error' : isCancelled ? 'cancelled' : 'spinner'
+        )
+      );
+    }
     header.appendChild(iconWrap);
 
     const titleWrap = document.createElement('div');
@@ -360,7 +370,7 @@ export class ToastManager {
 
     const brand = document.createElement('div');
     brand.className = 'brand';
-    brand.textContent = 'exTools · gif';
+    brand.textContent = `exTools · ${update.category || 'gif'}`;
     titleWrap.appendChild(brand);
 
     const label = document.createElement('div');
@@ -393,7 +403,12 @@ export class ToastManager {
       toast.appendChild(detail);
     }
 
-    if (!isError && !isCancelled) {
+    const hideProgressForInstantUtility =
+      isDone &&
+      update.category &&
+      (update.category === 'link' || update.category === 'color' || update.category === 'frame');
+
+    if (!isError && !isCancelled && !hideProgressForInstantUtility) {
       const progressRow = document.createElement('div');
       progressRow.className = 'progress-row';
 

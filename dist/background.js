@@ -2,8 +2,8 @@
 function createImageShelfModule(handlers) {
   return {
     id: "image-shelf",
-    name: "Image shelf",
-    description: "Pre-convert copied images to png and drag them out from the top right.",
+    name: "Image tools",
+    description: "Pre-convert images to png or jpg and drag them out from the top right.",
     actions: [
       {
         id: "image-copy-png",
@@ -12,6 +12,22 @@ function createImageShelfModule(handlers) {
         contexts: ["image"],
         defaultEnabled: true,
         execute: (ctx) => handlers.copyImageAsPng(ctx)
+      },
+      {
+        id: "image-save-png",
+        getTitle: () => "Save image as png",
+        description: "Instantly convert any webp, avif, or jpg image to lossless png and download it locally.",
+        contexts: ["image"],
+        defaultEnabled: true,
+        execute: (ctx) => handlers.saveImageAsFormat(ctx, "png")
+      },
+      {
+        id: "image-save-jpg",
+        getTitle: () => "Save image as jpg",
+        description: "Instantly convert any webp, avif, or png image to high-quality jpg and download it locally.",
+        contexts: ["image"],
+        defaultEnabled: true,
+        execute: (ctx) => handlers.saveImageAsFormat(ctx, "jpg")
       }
     ]
   };
@@ -152,12 +168,39 @@ var ActionRegistry = class {
   }
 };
 
+// src/actions/utilities/index.ts
+function createUtilitiesModule(handlers) {
+  return {
+    id: "quick-tools",
+    name: "Quick tools",
+    description: "Strip tracking parameters from links and sample colors on screen.",
+    actions: [
+      {
+        id: "utility-clean-link",
+        getTitle: () => "Copy clean link",
+        description: "Copy a link or page url with utm, fbclid, gclid, and other tracking parameters stripped.",
+        contexts: ["link", "page"],
+        defaultEnabled: true,
+        execute: (ctx) => handlers.copyCleanLink(ctx)
+      },
+      {
+        id: "utility-pick-color",
+        getTitle: () => "Pick color",
+        description: "Sample any pixel color on screen with the native eyedropper and copy its hex code.",
+        contexts: ["page", "image", "video", "frame"],
+        defaultEnabled: true,
+        execute: (ctx) => handlers.pickColor(ctx)
+      }
+    ]
+  };
+}
+
 // src/actions/video-to-gif/index.ts
 function createVideoToGifModule(handlers) {
   return {
     id: "video-to-gif",
     name: "Video to gif",
-    description: "Right-click any video to convert and save it as a gif.",
+    description: "Right-click any video to convert to gif or grab the current frame.",
     actions: [
       {
         id: "video-save-gif",
@@ -183,11 +226,20 @@ function createVideoToGifModule(handlers) {
       {
         id: "video-save-gif-custom",
         getTitle: () => "Save as gif (custom...)",
-        description: "Open an interactive overlay on the page to trim start/end time, choose frame rate, width, quality, and custom size cap.",
+        description: "Open an interactive overlay to trim, change speed, reverse or boomerang, and tune quality or size cap.",
         contexts: ["video"],
         defaultEnabled: true,
         supportsOverlayVideo: true,
         execute: (ctx) => handlers.openCustomModal(ctx)
+      },
+      {
+        id: "video-grab-frame",
+        getTitle: () => "Grab video frame as png",
+        description: "Capture the exact current video frame as a lossless png and open it in the draggable top-right dock.",
+        contexts: ["video"],
+        defaultEnabled: true,
+        supportsOverlayVideo: true,
+        execute: (ctx) => handlers.grabVideoFrame(ctx)
       }
     ]
   };
@@ -198,6 +250,7 @@ function createActionRegistry(deps) {
   const registry2 = new ActionRegistry();
   registry2.registerModule(createVideoToGifModule(deps.videoToGif));
   registry2.registerModule(createImageShelfModule(deps.imageShelf));
+  registry2.registerModule(createUtilitiesModule(deps.utilities));
   return registry2;
 }
 
@@ -258,15 +311,23 @@ function isSameOriginUrl(urlA, urlB) {
 // src/shared/storage.ts
 var SETTINGS_STORAGE_KEY = "extools_settings_v1";
 var HISTORY_STORAGE_KEY = "extools_history_v1";
+var COLORS_STORAGE_KEY = "extools_colors_v1";
 var LEGACY_SETTINGS_KEY = "contextcraft_settings_v1";
 var MAX_HISTORY_ITEMS = 8;
+var MAX_RECENT_COLORS = 6;
 var WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+var VALID_PLAYBACK_MODES = /* @__PURE__ */ new Set(["normal", "reverse", "boomerang"]);
 var DEFAULT_SETTINGS = {
   enabledActions: {
     "video-save-gif": true,
     "video-save-gif-capped": true,
     "video-save-gif-custom": true,
-    "image-copy-png": true
+    "video-grab-frame": true,
+    "image-copy-png": true,
+    "image-save-png": true,
+    "image-save-jpg": true,
+    "utility-clean-link": true,
+    "utility-pick-color": true
   },
   gifDefaults: {
     fps: 15,
@@ -278,7 +339,8 @@ var DEFAULT_SETTINGS = {
   },
   imageShelf: {
     enabled: true,
-    autoDetectNativeCopy: true
+    autoDetectNativeCopy: true,
+    compressCapMb: 10
   },
   detectOverlayVideos: true,
   enableVideoDropZone: true
@@ -309,6 +371,9 @@ function sanitizeGifOptions(raw, fallbackFilename = "clip.gif") {
   if (raw?.maxBytes !== void 0 && Number.isFinite(Number(raw.maxBytes)) && Number(raw.maxBytes) > 0) {
     maxBytes = clampInt(raw.maxBytes, 1e4, 500 * 1024 * 1024, 50 * 1024 * 1024);
   }
+  const speed = clampFloat(raw?.speed, 0.25, 4, 1);
+  const rawMode = raw?.playbackMode;
+  const playbackMode = typeof rawMode === "string" && VALID_PLAYBACK_MODES.has(rawMode) ? rawMode : "normal";
   return {
     fps: clampInt(raw?.fps, 5, 24, DEFAULT_SETTINGS.gifDefaults.fps),
     maxWidth: clampInt(raw?.maxWidth, 0, 1920, DEFAULT_SETTINGS.gifDefaults.maxWidth),
@@ -316,6 +381,8 @@ function sanitizeGifOptions(raw, fallbackFilename = "clip.gif") {
     dither: typeof raw?.dither === "boolean" ? raw.dither : DEFAULT_SETTINGS.gifDefaults.dither,
     startTimeSec,
     endTimeSec,
+    speed,
+    playbackMode,
     maxBytes,
     filename: sanitizeGifFilename(raw?.filename ?? fallbackFilename)
   };
@@ -352,7 +419,13 @@ function mergeSettings(stored) {
     },
     imageShelf: {
       enabled: typeof rawShelf?.enabled === "boolean" ? rawShelf.enabled : DEFAULT_SETTINGS.imageShelf.enabled,
-      autoDetectNativeCopy: typeof rawShelf?.autoDetectNativeCopy === "boolean" ? rawShelf.autoDetectNativeCopy : DEFAULT_SETTINGS.imageShelf.autoDetectNativeCopy
+      autoDetectNativeCopy: typeof rawShelf?.autoDetectNativeCopy === "boolean" ? rawShelf.autoDetectNativeCopy : DEFAULT_SETTINGS.imageShelf.autoDetectNativeCopy,
+      compressCapMb: clampInt(
+        rawShelf?.compressCapMb,
+        1,
+        50,
+        DEFAULT_SETTINGS.imageShelf.compressCapMb
+      )
     },
     detectOverlayVideos: typeof stored.detectOverlayVideos === "boolean" ? stored.detectOverlayVideos : DEFAULT_SETTINGS.detectOverlayVideos,
     enableVideoDropZone: typeof stored.enableVideoDropZone === "boolean" ? stored.enableVideoDropZone : DEFAULT_SETTINGS.enableVideoDropZone
@@ -417,6 +490,29 @@ async function addRecentJob(record) {
   );
   await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: updated });
 }
+async function getRecentColors() {
+  const result = await chrome.storage.local.get(COLORS_STORAGE_KEY);
+  const list = result[COLORS_STORAGE_KEY];
+  return Array.isArray(list) ? list : [];
+}
+async function addRecentColor(record) {
+  const normalizedHex = record.hex.trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/i.test(normalizedHex)) {
+    return await getRecentColors();
+  }
+  const existing = await getRecentColors();
+  const nextRecord = {
+    hex: normalizedHex,
+    rgb: record.rgb.trim(),
+    createdAt: record.createdAt || Date.now()
+  };
+  const updated = [
+    nextRecord,
+    ...existing.filter((c) => c.hex.toLowerCase() !== normalizedHex)
+  ].slice(0, MAX_RECENT_COLORS);
+  await chrome.storage.local.set({ [COLORS_STORAGE_KEY]: updated });
+  return updated;
+}
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 b";
   if (bytes < 1024) return `${Math.round(bytes)} b`;
@@ -437,10 +533,13 @@ function sanitizeGifFilename(raw, fallback = "clip") {
   const base = sanitizeFilename(withoutExt, fallback);
   return `${base}.gif`;
 }
-function sanitizePngFilename(raw, fallback = "image") {
+function sanitizeImageFilename(raw, ext = "png", fallback = "image") {
   const withoutExt = String(raw || "").replace(/\.(png|jpe?g|webp|avif|gif|bmp|svg)$/i, "");
   const base = sanitizeFilename(withoutExt, fallback);
-  return `${base}.png`;
+  return `${base}.${ext}`;
+}
+function sanitizePngFilename(raw, fallback = "image") {
+  return sanitizeImageFilename(raw, "png", fallback);
 }
 function deriveMediaStem(srcUrl, pageUrl, fallback = "clip") {
   const candidates = [srcUrl, pageUrl].filter(Boolean);
@@ -471,6 +570,183 @@ function deriveGifFilename(srcUrl, pageUrl) {
 }
 function derivePngFilename(srcUrl, pageUrl) {
   return `${deriveMediaStem(srcUrl, pageUrl, "image")}.png`;
+}
+function deriveJpgFilename(srcUrl, pageUrl) {
+  return `${deriveMediaStem(srcUrl, pageUrl, "image")}.jpg`;
+}
+
+// src/shared/url-cleaner.ts
+var TRACKING_PREFIXES = [
+  "utm_",
+  "ga_",
+  "hsa_",
+  "pk_",
+  "mtm_",
+  "matomo_",
+  "mc_",
+  "oly_",
+  "pd_rd_",
+  "pf_rd_",
+  "stm_",
+  "vero_",
+  "wicked",
+  "_hs",
+  "_ga",
+  "_gl",
+  "ns_",
+  "at_"
+];
+var EXACT_TRACKING_PARAMS = /* @__PURE__ */ new Set([
+  "fbclid",
+  "gclid",
+  "gbraid",
+  "wbraid",
+  "dclid",
+  "msclkid",
+  "yclid",
+  "twclid",
+  "ttclid",
+  "li_fat_id",
+  "epik",
+  "igshid",
+  "igsh",
+  "si",
+  "s_cid",
+  "mkt_tok",
+  "rb_clickid",
+  "ref_src",
+  "ref_url",
+  "spm",
+  "scm",
+  "scid",
+  "hsctatracking",
+  "trk",
+  "trkcampaign",
+  "trackingid",
+  "share_id",
+  "share_source",
+  "sender_device",
+  "sender_web_id",
+  "is_from_webapp",
+  "web_id",
+  "rdid",
+  "share_url",
+  "mibextid",
+  "fb_action_ids",
+  "fb_action_types",
+  "fb_source",
+  "fb_ref",
+  "_kx",
+  "icid",
+  "irclickid",
+  "irgwc",
+  "guccounter",
+  "guce_referrer",
+  "guce_referrer_sig",
+  "ncid",
+  "cmpid",
+  "cvid"
+]);
+var YOUTUBE_TRACKING_PARAMS = /* @__PURE__ */ new Set(["pp", "feature", "kw"]);
+var TWITTER_TRACKING_PARAMS = /* @__PURE__ */ new Set(["s", "t"]);
+var REDDIT_TRACKING_PARAMS = /* @__PURE__ */ new Set(["rdt", "context"]);
+var AMAZON_TRACKING_PARAMS = /* @__PURE__ */ new Set([
+  "ref",
+  "ref_",
+  "tag",
+  "qid",
+  "sr",
+  "dib",
+  "dib_tag",
+  "crid",
+  "sprefix",
+  "keywords",
+  "psc",
+  "linkcode",
+  "camp",
+  "creative",
+  "creativeasin",
+  "ascsubtag",
+  "content-id",
+  "hvadid",
+  "hvdev",
+  "hvlocphy",
+  "hvnetw",
+  "hvqmt",
+  "hvtargid",
+  "hydadcr"
+]);
+function isAmazonHost(host) {
+  return /(^|\.)amazon\.[a-z.]{2,}$/i.test(host);
+}
+function isYouTubeHost(host) {
+  return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(host);
+}
+function isTwitterHost(host) {
+  return /(^|\.)(x\.com|twitter\.com)$/i.test(host);
+}
+function isRedditHost(host) {
+  return /(^|\.)reddit\.com$/i.test(host);
+}
+function shouldStripParam(key, host) {
+  const lower = key.toLowerCase();
+  if (EXACT_TRACKING_PARAMS.has(lower)) return true;
+  for (const prefix of TRACKING_PREFIXES) {
+    if (lower.startsWith(prefix)) return true;
+  }
+  if (isYouTubeHost(host) && YOUTUBE_TRACKING_PARAMS.has(lower)) return true;
+  if (isTwitterHost(host) && TWITTER_TRACKING_PARAMS.has(lower)) return true;
+  if (isRedditHost(host) && REDDIT_TRACKING_PARAMS.has(lower)) return true;
+  if (isAmazonHost(host) && AMAZON_TRACKING_PARAMS.has(lower)) return true;
+  return false;
+}
+function cleanTrackingUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return {
+      cleanUrl: rawUrl,
+      removedCount: 0,
+      removedParams: [],
+      changed: false
+    };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      cleanUrl: rawUrl,
+      removedCount: 0,
+      removedParams: [],
+      changed: false
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const removedParams = [];
+  if (isAmazonHost(host) && /\/ref=[^/]+/i.test(parsed.pathname)) {
+    parsed.pathname = parsed.pathname.replace(/\/ref=[^/]+.*$/i, "");
+    removedParams.push("ref");
+  }
+  const keysToDelete = [];
+  for (const [key] of parsed.searchParams.entries()) {
+    if (shouldStripParam(key, host)) {
+      keysToDelete.push(key);
+    }
+  }
+  const seenDeleted = /* @__PURE__ */ new Set();
+  for (const key of keysToDelete) {
+    if (!seenDeleted.has(key)) {
+      seenDeleted.add(key);
+      parsed.searchParams.delete(key);
+      removedParams.push(key);
+    }
+  }
+  const cleanUrl = parsed.toString();
+  return {
+    cleanUrl,
+    removedCount: removedParams.length,
+    removedParams,
+    changed: removedParams.length > 0 && cleanUrl !== rawUrl
+  };
 }
 
 // src/background/offscreen-manager.ts
@@ -542,8 +818,10 @@ async function ensureOffscreenDocument() {
 }
 
 // src/background/image-shelf-manager.ts
-var SESSION_SHELF_KEY = "extools_active_shelf_v1";
-var MAX_SESSION_STORE_BASE64_CHARS = 75e5;
+var SESSION_SHELF_STACK_KEY = "extools_shelf_stack_v2";
+var LEGACY_SESSION_SHELF_KEY = "extools_active_shelf_v1";
+var MAX_SHELF_ITEMS = 5;
+var MAX_SESSION_STORE_BASE64_CHARS = 72e5;
 var TAB_COPY_COOLDOWN_MS = 350;
 function generateToken(prefix) {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -557,35 +835,72 @@ var ImageShelfManager = class {
   pendingRequests = /* @__PURE__ */ new Map();
   tabInFlight = /* @__PURE__ */ new Set();
   tabLastTrigger = /* @__PURE__ */ new Map();
-  currentShelf = null;
+  shelfItems = [];
+  activeToken = null;
   hydratedFromSession = false;
   lastClipboardFingerprint = null;
+  getStateSnapshot() {
+    const active = this.activeToken && this.shelfItems.some((item) => item.shelfToken === this.activeToken) ? this.activeToken : this.shelfItems[0]?.shelfToken ?? null;
+    this.activeToken = active;
+    return {
+      items: this.shelfItems.slice(0, MAX_SHELF_ITEMS),
+      activeToken: active
+    };
+  }
   async ensureHydrated() {
-    if (this.currentShelf) return this.currentShelf;
-    if (this.hydratedFromSession) return null;
+    if (this.shelfItems.length > 0) return this.getStateSnapshot();
+    if (this.hydratedFromSession) return this.getStateSnapshot();
     this.hydratedFromSession = true;
     try {
       if (chrome.storage?.session) {
-        const res = await chrome.storage.session.get(SESSION_SHELF_KEY);
-        const stored = res[SESSION_SHELF_KEY];
-        if (stored && typeof stored.shelfToken === "string" && stored.pngBase64) {
-          this.currentShelf = stored;
+        const res = await chrome.storage.session.get([
+          SESSION_SHELF_STACK_KEY,
+          LEGACY_SESSION_SHELF_KEY
+        ]);
+        const stack = res[SESSION_SHELF_STACK_KEY];
+        if (stack && Array.isArray(stack.items) && stack.items.length > 0) {
+          this.shelfItems = stack.items.filter((item) => item && typeof item.shelfToken === "string" && Boolean(item.pngBase64)).slice(0, MAX_SHELF_ITEMS);
+          this.activeToken = stack.activeToken ?? this.shelfItems[0]?.shelfToken ?? null;
+        } else {
+          const legacy = res[LEGACY_SESSION_SHELF_KEY];
+          if (legacy && typeof legacy.shelfToken === "string" && legacy.pngBase64) {
+            this.shelfItems = [legacy];
+            this.activeToken = legacy.shelfToken;
+          }
         }
       }
     } catch {
     }
-    return this.currentShelf;
+    return this.getStateSnapshot();
   }
-  async persistShelf(payload) {
-    this.currentShelf = payload;
+  async persistShelf() {
     this.hydratedFromSession = true;
     try {
       if (!chrome.storage?.session) return;
-      if (payload && payload.pngBase64.length <= MAX_SESSION_STORE_BASE64_CHARS) {
-        await chrome.storage.session.set({ [SESSION_SHELF_KEY]: payload });
-      } else {
-        await chrome.storage.session.remove(SESSION_SHELF_KEY);
+      if (this.shelfItems.length === 0) {
+        await chrome.storage.session.remove([SESSION_SHELF_STACK_KEY, LEGACY_SESSION_SHELF_KEY]);
+        return;
       }
+      const storable = [];
+      let totalChars = 0;
+      for (const item of this.shelfItems.slice(0, MAX_SHELF_ITEMS)) {
+        if (totalChars + item.pngBase64.length > MAX_SESSION_STORE_BASE64_CHARS) {
+          if (storable.length === 0) {
+            await chrome.storage.session.remove([SESSION_SHELF_STACK_KEY, LEGACY_SESSION_SHELF_KEY]);
+            return;
+          }
+          break;
+        }
+        storable.push(item);
+        totalChars += item.pngBase64.length;
+      }
+      const activeToken = this.activeToken && storable.some((i) => i.shelfToken === this.activeToken) ? this.activeToken : storable[0]?.shelfToken ?? null;
+      await chrome.storage.session.set({
+        [SESSION_SHELF_STACK_KEY]: {
+          items: storable,
+          activeToken
+        }
+      });
     } catch {
     }
   }
@@ -606,22 +921,41 @@ var ImageShelfManager = class {
     if (!url) return false;
     return /^https?:\/\//i.test(url) || /^file:\/\//i.test(url);
   }
-  async sendToTopFrame(tabId, message, allowInject = true) {
+  async sendToFrame(tabId, frameId, message, allowInject = true) {
     try {
-      await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+      return await chrome.tabs.sendMessage(tabId, message, { frameId });
     } catch {
-      if (!allowInject) return;
+      if (!allowInject) return null;
       try {
         await chrome.scripting.executeScript({
-          target: { tabId, frameIds: [0] },
+          target: { tabId, frameIds: [frameId] },
           files: ["content.js"]
         });
-        await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+        return await chrome.tabs.sendMessage(tabId, message, { frameId });
       } catch {
+        return null;
       }
     }
   }
-  async callOffscreenImage(requestId, message) {
+  async sendToTopFrame(tabId, message, allowInject = true) {
+    await this.sendToFrame(tabId, 0, message, allowInject);
+  }
+  notifyToast(tabId, update) {
+    void this.sendToTopFrame(tabId, {
+      type: "JOB_PROGRESS_UPDATE",
+      update
+    });
+  }
+  async broadcastToAllTabs(message) {
+    try {
+      const tabs = await chrome.tabs.query({});
+      await Promise.all(
+        tabs.filter((t) => t.id !== void 0 && this.isScriptableUrl(t.url)).map((t) => this.sendToTopFrame(t.id, message, false))
+      );
+    } catch {
+    }
+  }
+  async callOffscreenImage(requestId, message, timeoutMs = 25e3) {
     const releaseLease = acquireOffscreenLease();
     try {
       await ensureOffscreenDocument();
@@ -636,8 +970,8 @@ var ImageShelfManager = class {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
         releaseLease();
-        resolve({ ok: false, error: "Image conversion timed out" });
-      }, 2e4);
+        resolve({ ok: false, error: "Image operation timed out" });
+      }, timeoutMs);
       this.pendingRequests.set(requestId, { resolve, timer, releaseLease });
       chrome.runtime.sendMessage(message).catch((err) => {
         clearTimeout(timer);
@@ -658,75 +992,164 @@ var ImageShelfManager = class {
     pending.releaseLease();
     pending.resolve(payload);
   }
+  async downloadBase64File(base64Data, mimeType, filename) {
+    const releaseLease = acquireOffscreenLease();
+    try {
+      await ensureOffscreenDocument();
+      const requestId = generateToken("dlimg");
+      const resp = await chrome.runtime.sendMessage({
+        type: "OFFSCREEN_CREATE_PNG_BLOB_URL",
+        requestId,
+        pngBase64: base64Data,
+        mimeType
+      });
+      if (!resp?.ok || !resp.url) {
+        releaseLease();
+        return false;
+      }
+      const extOrigin = new URL(chrome.runtime.getURL("")).origin;
+      if (!isExtensionOwnedBlobUrl(resp.url, extOrigin)) {
+        releaseLease();
+        return false;
+      }
+      const downloadId = await chrome.downloads.download({
+        url: resp.url,
+        filename,
+        saveAs: false
+      });
+      const blobUrl = resp.url;
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        void chrome.runtime.sendMessage({ type: "OFFSCREEN_REVOKE_URL", url: blobUrl }).catch(() => {
+        }).finally(() => releaseLease());
+      };
+      const onChanged = (delta) => {
+        if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
+          chrome.downloads.onChanged.removeListener(onChanged);
+          cleanup();
+        }
+      };
+      chrome.downloads.onChanged.addListener(onChanged);
+      setTimeout(() => {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        cleanup();
+      }, 6e4);
+      return true;
+    } catch {
+      releaseLease();
+      return false;
+    }
+  }
   async activateGlobalShelf(sourceTabId, res, filename, writeToClipboard) {
     if (!res.ok || !res.pngBase64 || !res.width || !res.height || !res.bytes) {
-      return;
+      return null;
     }
+    await this.ensureHydrated();
     if (res.fingerprint) {
       this.lastClipboardFingerprint = res.fingerprint;
     }
     const safeFilename = sanitizePngFilename(filename);
-    const shelfToken = generateToken("shelf");
-    const payload = {
-      shelfToken,
-      pngBase64: res.pngBase64,
-      width: res.width,
-      height: res.height,
-      bytes: res.bytes,
-      filename: safeFilename
-    };
-    await this.persistShelf(payload);
+    const existingIdx = res.fingerprint ? this.shelfItems.findIndex((item) => item.fingerprint === res.fingerprint) : -1;
+    let payload;
+    if (existingIdx >= 0) {
+      payload = this.shelfItems[existingIdx];
+      this.shelfItems.splice(existingIdx, 1);
+      this.shelfItems.unshift(payload);
+    } else {
+      payload = {
+        shelfToken: generateToken("shelf"),
+        pngBase64: res.pngBase64,
+        width: res.width,
+        height: res.height,
+        bytes: res.bytes,
+        filename: safeFilename,
+        fingerprint: res.fingerprint
+      };
+      this.shelfItems = [payload, ...this.shelfItems].slice(0, MAX_SHELF_ITEMS);
+    }
+    this.activeToken = payload.shelfToken;
+    await this.persistShelf();
+    const state = this.getStateSnapshot();
     await this.sendToTopFrame(sourceTabId, {
       type: "SHOW_IMAGE_SHELF",
-      payload,
+      state,
       writeToClipboard
     });
+    return payload;
   }
   /**
-   * Returns the active global PNG shelf so newly loaded tabs render it immediately.
+   * Returns the active global PNG stack state so newly loaded tabs render it immediately.
    */
-  async getActiveShelf() {
+  async getActiveShelfState() {
     return await this.ensureHydrated();
   }
   /**
    * Called on tab activation or navigation so the persistent PNG shelf follows the user between tabs.
    */
   async syncShelfToTab(tabId, tabUrl) {
-    const shelf = await this.ensureHydrated();
-    if (!shelf) return;
+    const state = await this.ensureHydrated();
+    if (state.items.length === 0) return;
     if (tabUrl && !this.isScriptableUrl(tabUrl)) return;
     await this.sendToTopFrame(
       tabId,
       {
         type: "SHOW_IMAGE_SHELF",
-        payload: shelf,
+        state,
         writeToClipboard: false
       },
       true
     );
   }
   /**
-   * Dismisses the global PNG shelf everywhere when the user clicks × or swipes it away.
+   * Switches which thumbnail in the stack is active for dragging/downloading.
+   */
+  async selectShelfItem(shelfToken) {
+    await this.ensureHydrated();
+    if (!this.shelfItems.some((i) => i.shelfToken === shelfToken)) return;
+    this.activeToken = shelfToken;
+    await this.persistShelf();
+    await this.broadcastToAllTabs({
+      type: "SHOW_IMAGE_SHELF",
+      state: this.getStateSnapshot(),
+      writeToClipboard: false
+    });
+  }
+  /**
+   * Dismisses one item from the stack everywhere; promotes the next item if any remain.
    */
   async dismissShelf(shelfToken) {
-    const current = await this.ensureHydrated();
-    if (!current || current.shelfToken !== shelfToken) {
-      return;
+    await this.ensureHydrated();
+    const idx = this.shelfItems.findIndex((i) => i.shelfToken === shelfToken);
+    if (idx < 0) return;
+    this.shelfItems.splice(idx, 1);
+    if (this.activeToken === shelfToken) {
+      this.activeToken = this.shelfItems[0]?.shelfToken ?? null;
     }
-    await this.persistShelf(null);
-    try {
-      const tabs = await chrome.tabs.query({});
-      await Promise.all(
-        tabs.filter((t) => t.id !== void 0 && this.isScriptableUrl(t.url)).map(
-          (t) => this.sendToTopFrame(
-            t.id,
-            { type: "HIDE_IMAGE_SHELF", shelfToken },
-            false
-          )
-        )
-      );
-    } catch {
+    await this.persistShelf();
+    if (this.shelfItems.length > 0) {
+      await this.broadcastToAllTabs({
+        type: "SHOW_IMAGE_SHELF",
+        state: this.getStateSnapshot(),
+        writeToClipboard: false
+      });
+    } else {
+      await this.broadcastToAllTabs({
+        type: "HIDE_IMAGE_SHELF",
+        shelfToken
+      });
     }
+  }
+  /**
+   * Clears all stacked PNG items across every tab.
+   */
+  async clearAllShelf() {
+    await this.ensureHydrated();
+    this.shelfItems = [];
+    this.activeToken = null;
+    await this.persistShelf();
+    await this.broadcastToAllTabs({ type: "HIDE_IMAGE_SHELF" });
   }
   /**
    * Triggered by exTools right-click -> "Copy image as png".
@@ -753,9 +1176,274 @@ var ImageShelfManager = class {
       type: "OFFSCREEN_CONVERT_IMAGE_URL",
       requestId,
       imageUrl,
-      includeCredentials: isSameOriginUrl(imageUrl, pageUrl)
+      includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+      format: "png"
     });
     await this.activateGlobalShelf(tabId, res, filename, true);
+  }
+  /**
+   * Triggered by right-click -> "Save image as png" or "Save image as jpg".
+   */
+  async saveImageAsFormatFromContextMenu(ctx, format) {
+    const tabId = ctx.tab.id;
+    const imageUrl = ctx.info.srcUrl;
+    if (tabId === void 0 || !imageUrl) return;
+    const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? "";
+    const filename = format === "jpg" ? deriveJpgFilename(imageUrl, pageUrl) : derivePngFilename(imageUrl, pageUrl);
+    const toastId = generateToken("imgsave");
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: "image",
+      phase: "encoding",
+      percent: 30,
+      label: `Converting image to ${format}...`,
+      detail: filename
+    });
+    let res;
+    if (imageUrl.startsWith("data:image/")) {
+      const comma = imageUrl.indexOf(",");
+      if (comma <= 0) return;
+      const mime = imageUrl.slice(5, comma).split(";")[0] || "image/png";
+      const base64Data = imageUrl.slice(comma + 1);
+      const requestId = generateToken("imgfmt");
+      res = await this.callOffscreenImage(requestId, {
+        type: "OFFSCREEN_CONVERT_IMAGE_BASE64",
+        requestId,
+        mimeType: mime,
+        base64Data,
+        format
+      });
+    } else if (isSafeHttpUrl(imageUrl)) {
+      const requestId = generateToken("imgfmt");
+      res = await this.callOffscreenImage(requestId, {
+        type: "OFFSCREEN_CONVERT_IMAGE_URL",
+        requestId,
+        imageUrl,
+        includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+        format
+      });
+    } else {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "image",
+        phase: "error",
+        percent: 0,
+        label: "Could not save image",
+        error: "Unsupported image url protocol."
+      });
+      return;
+    }
+    if (!res.ok || !res.pngBase64 || !res.bytes) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "image",
+        phase: "error",
+        percent: 0,
+        label: `Failed to save as ${format}`,
+        error: res.error || "Could not decode image."
+      });
+      return;
+    }
+    const mimeType = res.mimeType || (format === "jpg" ? "image/jpeg" : "image/png");
+    const safeFilename = sanitizeImageFilename(filename, format);
+    const ok = await this.downloadBase64File(res.pngBase64, mimeType, safeFilename);
+    if (!ok) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "image",
+        phase: "error",
+        percent: 0,
+        label: "Download failed",
+        error: "Could not save converted image."
+      });
+      return;
+    }
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: "image",
+      phase: "done",
+      percent: 100,
+      label: `Saved ${safeFilename}`,
+      detail: `${formatBytes(res.bytes)} \xB7 ${res.width ?? 0}\xD7${res.height ?? 0}`,
+      outputBytes: res.bytes,
+      filename: safeFilename
+    });
+  }
+  /**
+   * Triggered by right-click on video -> "Grab video frame as png".
+   * Grabs exact paused/current frame locally and opens it in the draggable PNG dock.
+   */
+  async grabVideoFrameFromContextMenu(ctx) {
+    const tabId = ctx.tab.id;
+    if (tabId === void 0) return;
+    const frameId = ctx.info.frameId ?? 0;
+    const fallbackSrc = ctx.info.srcUrl;
+    const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? "";
+    const toastId = generateToken("vframe");
+    const captured = await this.sendToFrame(
+      tabId,
+      frameId,
+      {
+        type: "CAPTURE_VIDEO_FRAME_IN_PAGE",
+        fallbackSrcUrl: fallbackSrc
+      },
+      true
+    );
+    if (captured?.ok && captured.pngBase64) {
+      const requestId = generateToken("framepng");
+      const res = await this.callOffscreenImage(requestId, {
+        type: "OFFSCREEN_CONVERT_IMAGE_BASE64",
+        requestId,
+        mimeType: "image/png",
+        base64Data: captured.pngBase64,
+        format: "png"
+      });
+      const filename = captured.suggestedFilename || derivePngFilename(captured.srcUrl ?? fallbackSrc, pageUrl);
+      const item = await this.activateGlobalShelf(tabId, res, filename, true);
+      if (item) {
+        this.notifyToast(tabId, {
+          jobId: toastId,
+          category: "frame",
+          phase: "done",
+          percent: 100,
+          label: "Grabbed video frame as png",
+          detail: `${item.width}\xD7${item.height} \xB7 ${formatBytes(item.bytes)} \xB7 ready in dock`
+        });
+        return;
+      }
+    }
+    const videoUrl = captured?.srcUrl ?? fallbackSrc;
+    if (isSafeHttpVideoUrl(videoUrl)) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "frame",
+        phase: "capturing",
+        percent: 35,
+        label: "Grabbing video frame...",
+        detail: "Extracting lossless png locally"
+      });
+      const requestId = generateToken("offframe");
+      const res = await this.callOffscreenImage(
+        requestId,
+        {
+          type: "OFFSCREEN_CAPTURE_VIDEO_FRAME",
+          requestId,
+          videoUrl,
+          includeCredentials: isSameOriginUrl(videoUrl, pageUrl),
+          timeSec: captured?.currentTime ?? 0
+        },
+        3e4
+      );
+      if (res.ok && res.pngBase64) {
+        const filename = captured?.suggestedFilename || derivePngFilename(videoUrl, pageUrl);
+        const item = await this.activateGlobalShelf(tabId, res, filename, true);
+        if (item) {
+          this.notifyToast(tabId, {
+            jobId: toastId,
+            category: "frame",
+            phase: "done",
+            percent: 100,
+            label: "Grabbed video frame as png",
+            detail: `${item.width}\xD7${item.height} \xB7 ${formatBytes(item.bytes)} \xB7 ready in dock`
+          });
+          return;
+        }
+      }
+    }
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: "frame",
+      phase: "error",
+      percent: 0,
+      label: "Could not grab video frame",
+      error: captured?.error || "Video frame is protected or unavailable. Try pausing the video first."
+    });
+  }
+  /**
+   * Triggered when a local image file is dropped onto the floating drop zone.
+   *  - 'png': converts to lossless PNG, adds to top-right draggable dock, and auto-downloads.
+   *  - 'compress': adaptively compresses under settings.imageShelf.compressCapMb and auto-downloads.
+   */
+  async handleDroppedImage(tabId, mode, mimeType, base64Data, filename) {
+    const settings = await getSettings();
+    const toastId = generateToken("dropimg");
+    const capMb = Math.max(1, Math.min(50, Math.round(settings.imageShelf.compressCapMb || 10)));
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: "image",
+      phase: "encoding",
+      percent: 35,
+      label: mode === "compress" ? `Compressing image under ${capMb}mb...` : "Converting image to png...",
+      detail: filename
+    });
+    const requestId = generateToken("dimg");
+    const res = mode === "compress" ? await this.callOffscreenImage(requestId, {
+      type: "OFFSCREEN_COMPRESS_IMAGE_BASE64",
+      requestId,
+      mimeType,
+      base64Data,
+      maxBytes: capMb * 1024 * 1024
+    }) : await this.callOffscreenImage(requestId, {
+      type: "OFFSCREEN_CONVERT_IMAGE_BASE64",
+      requestId,
+      mimeType,
+      base64Data,
+      format: "png"
+    });
+    if (!res.ok || !res.pngBase64 || !res.bytes) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "image",
+        phase: "error",
+        percent: 0,
+        label: "Image processing failed",
+        error: res.error || "Could not decode dropped image."
+      });
+      return;
+    }
+    if (mode === "png") {
+      const safeFilename2 = sanitizePngFilename(filename);
+      await this.activateGlobalShelf(tabId, res, safeFilename2, false);
+      await this.downloadBase64File(res.pngBase64, "image/png", safeFilename2);
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "image",
+        phase: "done",
+        percent: 100,
+        label: `Converted ${safeFilename2}`,
+        detail: `${res.width ?? 0}\xD7${res.height ?? 0} \xB7 ${formatBytes(res.bytes)} \xB7 saved & added to dock`,
+        outputBytes: res.bytes,
+        filename: safeFilename2
+      });
+      return;
+    }
+    const outExt = res.ext ?? "jpg";
+    const outMime = res.mimeType ?? (outExt === "webp" ? "image/webp" : "image/jpeg");
+    const stem = filename.replace(/\.[a-z0-9]{1,6}$/i, "");
+    const safeFilename = sanitizeImageFilename(`${stem}_under${capMb}mb`, outExt);
+    const saved = await this.downloadBase64File(res.pngBase64, outMime, safeFilename);
+    if (!saved) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: "image",
+        phase: "error",
+        percent: 0,
+        label: "Download failed",
+        error: "Could not save compressed image."
+      });
+      return;
+    }
+    const origNote = res.originalBytes ? `${formatBytes(res.originalBytes)} \u2192 ` : "";
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: "image",
+      phase: "done",
+      percent: 100,
+      label: `Compressed ${safeFilename}`,
+      detail: `${origNote}${formatBytes(res.bytes)} \xB7 ${res.width ?? 0}\xD7${res.height ?? 0}`,
+      outputBytes: res.bytes,
+      filename: safeFilename
+    });
   }
   /**
    * Triggered when user copies an image via trusted Ctrl/Cmd+C.
@@ -771,7 +1459,8 @@ var ImageShelfManager = class {
         type: "OFFSCREEN_CONVERT_IMAGE_URL",
         requestId,
         imageUrl,
-        includeCredentials: isSameOriginUrl(imageUrl, pageUrl)
+        includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+        format: "png"
       });
       const filename = suggestedFilename || derivePngFilename(imageUrl, pageUrl);
       await this.activateGlobalShelf(tabId, res, filename, false);
@@ -792,7 +1481,8 @@ var ImageShelfManager = class {
         type: "OFFSCREEN_CONVERT_IMAGE_BASE64",
         requestId,
         mimeType,
-        base64Data
+        base64Data,
+        format: "png"
       });
       const filename = suggestedFilename || `image_${Date.now().toString(36)}.png`;
       await this.activateGlobalShelf(tabId, res, filename, writeToClipboard);
@@ -831,60 +1521,19 @@ var ImageShelfManager = class {
     }
   }
   /**
-   * Downloads the active global PNG shelf cleanly from any tab presenting the valid shelfToken.
+   * Downloads any PNG item in the global stack matching shelfToken.
    */
   async downloadShelfPng(shelfToken) {
-    const shelf = await this.ensureHydrated();
-    if (!shelf || shelf.shelfToken !== shelfToken) {
+    await this.ensureHydrated();
+    const item = this.shelfItems.find((i) => i.shelfToken === shelfToken);
+    if (!item) {
       return false;
     }
-    const releaseLease = acquireOffscreenLease();
-    try {
-      await ensureOffscreenDocument();
-      const requestId = generateToken("dlpng");
-      const resp = await chrome.runtime.sendMessage({
-        type: "OFFSCREEN_CREATE_PNG_BLOB_URL",
-        requestId,
-        pngBase64: shelf.pngBase64
-      });
-      if (!resp?.ok || !resp.url) {
-        releaseLease();
-        return false;
-      }
-      const extOrigin = new URL(chrome.runtime.getURL("")).origin;
-      if (!isExtensionOwnedBlobUrl(resp.url, extOrigin)) {
-        releaseLease();
-        return false;
-      }
-      const downloadId = await chrome.downloads.download({
-        url: resp.url,
-        filename: sanitizePngFilename(shelf.filename),
-        saveAs: false
-      });
-      const blobUrl = resp.url;
-      let cleaned = false;
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        void chrome.runtime.sendMessage({ type: "OFFSCREEN_REVOKE_URL", url: blobUrl }).catch(() => {
-        }).finally(() => releaseLease());
-      };
-      const onChanged = (delta) => {
-        if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
-          chrome.downloads.onChanged.removeListener(onChanged);
-          cleanup();
-        }
-      };
-      chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        cleanup();
-      }, 6e4);
-      return true;
-    } catch {
-      releaseLease();
-      return false;
-    }
+    return await this.downloadBase64File(
+      item.pngBase64,
+      "image/png",
+      sanitizePngFilename(item.filename)
+    );
   }
 };
 
@@ -1410,13 +2059,56 @@ var GifJobManager = class {
 var jobManager = new GifJobManager();
 var imageShelfManager = new ImageShelfManager();
 var settingsWriteQueue = Promise.resolve();
+async function sendToTopFrameWithInject(tabId, message) {
+  try {
+    await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+  } catch {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [0] },
+        files: ["content.js"]
+      });
+      await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+    } catch {
+    }
+  }
+}
+async function handleCopyCleanLink(ctx) {
+  const tabId = ctx.tab.id;
+  if (tabId === void 0) return;
+  const targetUrl = ctx.info.linkUrl || ctx.info.pageUrl || ctx.tab.url;
+  if (!targetUrl) return;
+  const result = cleanTrackingUrl(targetUrl);
+  const label = result.changed ? `Copied clean link \xB7 removed ${result.removedCount} tracker${result.removedCount === 1 ? "" : "s"}` : "Link already clean \xB7 copied";
+  const detail = result.changed ? `Stripped ${result.removedParams.slice(0, 4).join(", ")}${result.removedParams.length > 4 ? "\u2026" : ""}` : result.cleanUrl;
+  await sendToTopFrameWithInject(tabId, {
+    type: "COPY_TEXT_TO_CLIPBOARD",
+    text: result.cleanUrl,
+    label,
+    detail,
+    category: "link"
+  });
+}
+async function handlePickColor(ctx) {
+  const tabId = ctx.tab.id;
+  if (tabId === void 0) return;
+  await sendToTopFrameWithInject(tabId, {
+    type: "OPEN_EYE_DROPPER"
+  });
+}
 var registry = createActionRegistry({
   videoToGif: {
     startInstantConversion: (ctx, mode) => jobManager.startInstantConversion(ctx, mode),
-    openCustomModal: (ctx) => jobManager.openCustomModal(ctx)
+    openCustomModal: (ctx) => jobManager.openCustomModal(ctx),
+    grabVideoFrame: (ctx) => imageShelfManager.grabVideoFrameFromContextMenu(ctx)
   },
   imageShelf: {
-    copyImageAsPng: (ctx) => imageShelfManager.copyImageAsPngFromContextMenu(ctx)
+    copyImageAsPng: (ctx) => imageShelfManager.copyImageAsPngFromContextMenu(ctx),
+    saveImageAsFormat: (ctx, format) => imageShelfManager.saveImageAsFormatFromContextMenu(ctx, format)
+  },
+  utilities: {
+    copyCleanLink: handleCopyCleanLink,
+    pickColor: handlePickColor
   }
 });
 async function syncMenusFromStorage() {
@@ -1519,6 +2211,18 @@ chrome.runtime.onMessage.addListener(
         );
         return false;
       }
+      case "DROP_IMAGE_BASE64": {
+        const tabId = sender.tab?.id;
+        if (tabId === void 0) return false;
+        void imageShelfManager.handleDroppedImage(
+          tabId,
+          rawMessage.mode,
+          rawMessage.mimeType,
+          rawMessage.base64Data,
+          rawMessage.filename
+        );
+        return false;
+      }
       case "CHECK_CLIPBOARD_FOR_COPIED_IMAGE": {
         const tabId = sender.tab?.id;
         if (tabId === void 0) return false;
@@ -1527,18 +2231,23 @@ chrome.runtime.onMessage.addListener(
       }
       case "GET_ACTIVE_IMAGE_SHELF": {
         if (sender.tab?.id === void 0 || (sender.frameId ?? 0) !== 0) {
-          sendResponse({ payload: null });
+          sendResponse({ state: { items: [], activeToken: null } });
           return false;
         }
-        void imageShelfManager.getActiveShelf().then((payload) => sendResponse({ payload }));
+        void imageShelfManager.getActiveShelfState().then((state) => sendResponse({ state }));
         return true;
       }
-      case "GET_DROP_ZONE_ENABLED": {
+      case "GET_DROP_ZONE_CONFIG": {
         if (sender.tab?.id === void 0 || (sender.frameId ?? 0) !== 0) {
-          sendResponse({ enabled: false });
+          sendResponse({ enabled: false, imageCompressCapMb: 10 });
           return false;
         }
-        void getSettings().then((s) => sendResponse({ enabled: s.enableVideoDropZone }));
+        void getSettings().then(
+          (s) => sendResponse({
+            enabled: s.enableVideoDropZone,
+            imageCompressCapMb: s.imageShelf.compressCapMb
+          })
+        );
         return true;
       }
       case "DOWNLOAD_SHELF_PNG": {
@@ -1549,25 +2258,52 @@ chrome.runtime.onMessage.addListener(
         void imageShelfManager.downloadShelfPng(rawMessage.shelfToken).then((ok) => sendResponse({ ok }));
         return true;
       }
+      case "SELECT_SHELF_ITEM": {
+        if (sender.tab?.id !== void 0) {
+          void imageShelfManager.selectShelfItem(rawMessage.shelfToken);
+        }
+        return false;
+      }
       case "DISMISS_IMAGE_SHELF": {
         if (sender.tab?.id !== void 0) {
           void imageShelfManager.dismissShelf(rawMessage.shelfToken);
         }
         return false;
       }
+      case "CLEAR_ALL_IMAGE_SHELF": {
+        if (sender.tab?.id !== void 0) {
+          void imageShelfManager.clearAllShelf();
+        }
+        return false;
+      }
+      case "COLOR_PICKED": {
+        const isAllowed = sender.tab?.id !== void 0 || isPopupSender(sender, runtimeId, popupPrefix);
+        if (!isAllowed) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        void addRecentColor({
+          hex: rawMessage.hex,
+          rgb: rawMessage.rgb,
+          createdAt: Date.now()
+        }).then((recentColors) => sendResponse({ ok: true, recentColors }));
+        return true;
+      }
       case "GET_POPUP_STATE": {
         if (!isPopupSender(sender, runtimeId, popupPrefix)) {
           return false;
         }
         void (async () => {
-          const [settings, recentJobs] = await Promise.all([
+          const [settings, recentJobs, recentColors] = await Promise.all([
             getSettings(),
-            getRecentJobs()
+            getRecentJobs(),
+            getRecentColors()
           ]);
           const response = {
             settings,
             actions: registry.getDescriptors(settings),
-            recentJobs
+            recentJobs,
+            recentColors
           };
           sendResponse(response);
         })();

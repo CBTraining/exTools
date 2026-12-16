@@ -1,6 +1,6 @@
 import { formatBytes } from '../shared/storage.js';
 import { SYSTEM_FONT_FAMILY } from '../shared/theme.js';
-import type { ImageShelfPayload } from '../shared/types.js';
+import type { ImageShelfPayload, ImageShelfState } from '../shared/types.js';
 
 const DOCK_HOST_ID = 'extools-image-dock-host';
 
@@ -24,13 +24,13 @@ const DOCK_STYLES = `
 
   .card {
     pointer-events: auto;
-    width: 224px;
+    width: 236px;
     background: rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.13);
-    border-radius: 13px;
+    border-radius: 15px;
     overflow: hidden;
     touch-action: none;
     animation: cc-dock-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
@@ -81,7 +81,7 @@ const DOCK_STYLES = `
     align-items: center;
     justify-content: space-between;
     padding: 8px 10px 6px;
-    gap: 8px;
+    gap: 6px;
     cursor: grab;
     user-select: none;
   }
@@ -112,10 +112,45 @@ const DOCK_STYLES = `
     white-space: nowrap;
   }
 
+  .count-pill {
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(45, 212, 191, 0.12);
+    border: 1px solid rgba(45, 212, 191, 0.28);
+    color: #2dd4bf;
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .clear-btn {
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+
+  .clear-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.25);
+    color: #ffffff;
+  }
+
   .close-btn {
     width: 22px;
     height: 22px;
-    border-radius: 6px;
+    border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.04);
     color: rgba(255, 255, 255, 0.72);
@@ -138,7 +173,7 @@ const DOCK_STYLES = `
     position: relative;
     margin: 0 10px;
     height: 124px;
-    border-radius: 9px;
+    border-radius: 10px;
     border: 1px solid rgba(255, 255, 255, 0.09);
     background-color: rgba(255, 255, 255, 0.03);
     background-image:
@@ -198,7 +233,7 @@ const DOCK_STYLES = `
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 10px 9px;
+    padding: 8px 10px 8px;
     gap: 8px;
     cursor: grab;
     user-select: none;
@@ -238,7 +273,7 @@ const DOCK_STYLES = `
     font-size: 11px;
     font-weight: 500;
     padding: 4px 8px;
-    border-radius: 7px;
+    border-radius: 8px;
     cursor: pointer;
     transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
   }
@@ -250,6 +285,48 @@ const DOCK_STYLES = `
 
   .mini-btn:active {
     transform: scale(0.95);
+  }
+
+  .stack-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px 9px;
+  }
+
+  .stack-item {
+    position: relative;
+    width: 38px;
+    height: 32px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    overflow: hidden;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color 0.14s ease, transform 0.12s ease;
+  }
+
+  .stack-item:hover {
+    border-color: rgba(255, 255, 255, 0.32);
+    transform: translateY(-1px);
+  }
+
+  .stack-item.active {
+    border-color: #2dd4bf;
+  }
+
+  .stack-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    user-select: none;
+    -webkit-user-drag: element;
   }
 
   .accent-line {
@@ -330,48 +407,80 @@ function base64ToPngBlob(base64: string): Blob {
   return new Blob([bytes], { type: 'image/png' });
 }
 
+interface HydratedDockItem {
+  payload: ImageShelfPayload;
+  blob: Blob;
+  file: File;
+  blobUrl: string;
+}
+
 export class ImageDockManager {
   private host: HTMLDivElement | null = null;
   private cardEl: HTMLDivElement | null = null;
-  private activeBlobUrl: string | null = null;
+  private blobUrls: string[] = [];
+  private currentSignature: string | null = null;
   private activeShelfToken: string | null = null;
+  private itemCount = 0;
   private dismissing = false;
   private wheelResetTimer: number | null = null;
   private readonly onPageHideBound: () => void;
 
   constructor(
     private readonly onDownloadPng: (shelfToken: string) => void,
-    private readonly onDismissShelf: (shelfToken: string) => void
+    private readonly onDismissShelf: (shelfToken: string) => void,
+    private readonly onSelectItem: (shelfToken: string) => void,
+    private readonly onClearAll: () => void
   ) {
-    // Only clean up this tab's local blob URL on navigation — never dismiss the global shelf
+    // Only clean up this tab's local blob URLs on navigation — never dismiss the global stack
     this.onPageHideBound = () => this.cleanupLocalDom();
   }
 
-  show(payload: ImageShelfPayload, writeToClipboard: boolean): void {
-    // Idempotent: if this exact shelf is already mounted on this tab, avoid flickering
+  show(state: ImageShelfState, writeToClipboard: boolean): void {
+    const items = state.items ?? [];
+    if (items.length === 0) {
+      this.cleanupLocalDom();
+      return;
+    }
+
+    const activePayload =
+      items.find((i) => i.shelfToken === state.activeToken) ?? items[0];
+    const signature = `${activePayload.shelfToken}|${items.map((i) => i.shelfToken).join(',')}`;
+
+    // Idempotent: avoid DOM churn if identical stack state is already mounted
     if (
-      this.activeShelfToken === payload.shelfToken &&
+      this.currentSignature === signature &&
       this.host &&
       document.getElementById(DOCK_HOST_ID) &&
       !this.dismissing
     ) {
       if (writeToClipboard) {
-        void this.tryCopyBlobToClipboard(base64ToPngBlob(payload.pngBase64));
+        void this.tryCopyBlobToClipboard(base64ToPngBlob(activePayload.pngBase64));
       }
       return;
     }
 
     this.cleanupLocalDom();
 
-    const pngBlob = base64ToPngBlob(payload.pngBase64);
-    const pngFile = new File([pngBlob], payload.filename, { type: 'image/png' });
-    const blobUrl = URL.createObjectURL(pngBlob);
-    this.activeBlobUrl = blobUrl;
-    this.activeShelfToken = payload.shelfToken;
+    const hydrated: HydratedDockItem[] = items.map((payload) => {
+      const blob = base64ToPngBlob(payload.pngBase64);
+      const file = new File([blob], payload.filename, { type: 'image/png' });
+      const blobUrl = URL.createObjectURL(blob);
+      this.blobUrls.push(blobUrl);
+      return { payload, blob, file, blobUrl };
+    });
+
+    const activeIdx = Math.max(
+      0,
+      hydrated.findIndex((h) => h.payload.shelfToken === activePayload.shelfToken)
+    );
+    const active = hydrated[activeIdx];
+    this.currentSignature = signature;
+    this.activeShelfToken = active.payload.shelfToken;
+    this.itemCount = hydrated.length;
     this.dismissing = false;
 
     if (writeToClipboard) {
-      void this.tryCopyBlobToClipboard(pngBlob);
+      void this.tryCopyBlobToClipboard(active.blob);
     }
 
     const host = document.createElement('div');
@@ -398,36 +507,39 @@ export class ImageDockManager {
     titleText.className = 'title-text';
     titleText.textContent = 'Ready as png';
     titleWrap.appendChild(titleText);
+
+    if (hydrated.length > 1) {
+      const countPill = document.createElement('span');
+      countPill.className = 'count-pill';
+      countPill.textContent = `${activeIdx + 1}/${hydrated.length}`;
+      titleWrap.appendChild(countPill);
+    }
     topRow.appendChild(titleWrap);
+
+    const topActions = document.createElement('div');
+    topActions.className = 'top-actions';
+
+    if (hydrated.length > 1) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'clear-btn';
+      clearBtn.textContent = 'Clear';
+      clearBtn.title = 'Dismiss all images in stack';
+      clearBtn.addEventListener('click', () => this.dismissAllUser());
+      topActions.appendChild(clearBtn);
+    }
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'close-btn';
     closeBtn.textContent = '×';
-    closeBtn.title = 'Dismiss';
+    closeBtn.title = hydrated.length > 1 ? 'Dismiss this image' : 'Dismiss';
     closeBtn.addEventListener('click', () => this.dismissUser('right'));
-    topRow.appendChild(closeBtn);
+    topActions.appendChild(closeBtn);
+    topRow.appendChild(topActions);
     card.appendChild(topRow);
 
-    // Draggable thumbnail stage (drag out as real PNG file)
-    const stage = document.createElement('div');
-    stage.className = 'thumb-stage';
-    stage.draggable = true;
-
-    const img = document.createElement('img');
-    img.className = 'thumb-img';
-    img.src = blobUrl;
-    img.alt = payload.filename;
-    img.decoding = 'async';
-    img.draggable = true;
-    stage.appendChild(img);
-
-    const dragHint = document.createElement('div');
-    dragHint.className = 'drag-hint';
-    dragHint.textContent = 'Drag out as png';
-    stage.appendChild(dragHint);
-
-    const onDragStart = (event: DragEvent) => {
+    const bindDragData = (event: DragEvent, item: HydratedDockItem) => {
       card.classList.add('dragging');
       const dt = event.dataTransfer;
       if (!dt) return;
@@ -435,20 +547,20 @@ export class ImageDockManager {
 
       try {
         dt.items.clear();
-        dt.items.add(pngFile);
+        dt.items.add(item.file);
       } catch {
         // Fallback below still handles native & URI drops
       }
 
       try {
-        dt.setData('DownloadURL', `image/png:${payload.filename}:${blobUrl}`);
+        dt.setData('DownloadURL', `image/png:${item.payload.filename}:${item.blobUrl}`);
       } catch {
         // Ignore if blocked
       }
 
       try {
-        dt.setData('text/uri-list', blobUrl);
-        dt.setData('text/plain', payload.filename);
+        dt.setData('text/uri-list', item.blobUrl);
+        dt.setData('text/plain', item.payload.filename);
       } catch {
         // Ignore
       }
@@ -458,11 +570,29 @@ export class ImageDockManager {
       card.classList.remove('dragging');
     };
 
-    stage.addEventListener('dragstart', onDragStart);
+    // Main draggable thumbnail stage
+    const stage = document.createElement('div');
+    stage.className = 'thumb-stage';
+    stage.draggable = true;
+
+    const img = document.createElement('img');
+    img.className = 'thumb-img';
+    img.src = active.blobUrl;
+    img.alt = active.payload.filename;
+    img.decoding = 'async';
+    img.draggable = true;
+    stage.appendChild(img);
+
+    const dragHint = document.createElement('div');
+    dragHint.className = 'drag-hint';
+    dragHint.textContent = 'Drag out as png';
+    stage.appendChild(dragHint);
+
+    stage.addEventListener('dragstart', (e) => bindDragData(e, active));
     stage.addEventListener('dragend', onDragEnd);
     card.appendChild(stage);
 
-    // Metadata + compact Save / Copy buttons (frame is also pointer-swipeable)
+    // Metadata + Copy / Save buttons
     const metaRow = document.createElement('div');
     metaRow.className = 'meta-row';
 
@@ -471,12 +601,12 @@ export class ImageDockManager {
 
     const fileName = document.createElement('div');
     fileName.className = 'file-name';
-    fileName.textContent = payload.filename;
-    fileName.title = payload.filename;
+    fileName.textContent = active.payload.filename;
+    fileName.title = active.payload.filename;
 
     const fileStats = document.createElement('div');
     fileStats.className = 'file-stats';
-    fileStats.textContent = `${payload.width}×${payload.height} · ${formatBytes(payload.bytes)}`;
+    fileStats.textContent = `${active.payload.width}×${active.payload.height} · ${formatBytes(active.payload.bytes)}`;
 
     metaText.appendChild(fileName);
     metaText.appendChild(fileStats);
@@ -490,7 +620,7 @@ export class ImageDockManager {
     copyBtn.className = 'mini-btn';
     copyBtn.textContent = 'Copy';
     copyBtn.addEventListener('click', () => {
-      void this.tryCopyBlobToClipboard(pngBlob).then((ok) => {
+      void this.tryCopyBlobToClipboard(active.blob).then((ok) => {
         copyBtn.textContent = ok ? 'Copied' : 'Copy';
         window.setTimeout(() => {
           copyBtn.textContent = 'Copy';
@@ -503,7 +633,7 @@ export class ImageDockManager {
     saveBtn.className = 'mini-btn';
     saveBtn.textContent = 'Save';
     saveBtn.addEventListener('click', () => {
-      this.onDownloadPng(payload.shelfToken);
+      this.onDownloadPng(active.payload.shelfToken);
     });
 
     btnGroup.appendChild(copyBtn);
@@ -511,12 +641,45 @@ export class ImageDockManager {
     metaRow.appendChild(btnGroup);
     card.appendChild(metaRow);
 
+    // Recent PNG stack strip (shown when 2..5 images are stacked)
+    let stackStrip: HTMLDivElement | null = null;
+    if (hydrated.length > 1) {
+      stackStrip = document.createElement('div');
+      stackStrip.className = 'stack-strip';
+      for (const item of hydrated) {
+        const thumbBtn = document.createElement('button');
+        thumbBtn.type = 'button';
+        thumbBtn.className = `stack-item ${item.payload.shelfToken === active.payload.shelfToken ? 'active' : ''}`;
+        thumbBtn.title = `${item.payload.filename} · click to preview or drag out`;
+        thumbBtn.draggable = true;
+
+        const miniImg = document.createElement('img');
+        miniImg.src = item.blobUrl;
+        miniImg.alt = item.payload.filename;
+        miniImg.draggable = true;
+        thumbBtn.appendChild(miniImg);
+
+        thumbBtn.addEventListener('click', () => {
+          if (item.payload.shelfToken !== this.activeShelfToken) {
+            this.onSelectItem(item.payload.shelfToken);
+          }
+        });
+        thumbBtn.addEventListener('dragstart', (e) => {
+          e.stopPropagation();
+          bindDragData(e, item);
+        });
+        thumbBtn.addEventListener('dragend', onDragEnd);
+        stackStrip.appendChild(thumbBtn);
+      }
+      card.appendChild(stackStrip);
+    }
+
     // Subtle lime -> teal -> purple static hairline
     const accentLine = document.createElement('div');
     accentLine.className = 'accent-line';
     card.appendChild(accentLine);
 
-    this.attachSwipeToDismiss(card, stage);
+    this.attachSwipeToDismiss(card, stage, stackStrip);
 
     shadow.appendChild(card);
     (document.documentElement || document.body).appendChild(host);
@@ -526,11 +689,15 @@ export class ImageDockManager {
   }
 
   /**
-   * Supports dismissing the card by:
+   * Supports dismissing the active image by:
    *  1) Pointer swipe right or up on the card chrome (outside thumbnail drag & buttons)
    *  2) Horizontal two-finger trackpad swipe (`wheel` deltaX) anywhere on the card
    */
-  private attachSwipeToDismiss(card: HTMLDivElement, stage: HTMLDivElement): void {
+  private attachSwipeToDismiss(
+    card: HTMLDivElement,
+    stage: HTMLDivElement,
+    stackStrip: HTMLDivElement | null
+  ): void {
     let pointerId: number | null = null;
     let startX = 0;
     let startY = 0;
@@ -542,8 +709,8 @@ export class ImageDockManager {
       if (e.button !== 0 || this.dismissing) return;
       const target = e.target as Node | null;
       if (!target) return;
-      // Do not hijack thumbnail PNG drag-out or button clicks
       if (stage.contains(target)) return;
+      if (stackStrip && stackStrip.contains(target)) return;
       if (target instanceof Element && target.closest('button')) return;
 
       pointerId = e.pointerId;
@@ -563,7 +730,6 @@ export class ImageDockManager {
       lastDx = dx;
       lastDy = dy;
 
-      // Rubber-band left/down, smooth 1:1 tracking right or up
       const tx = dx >= 0 ? dx : dx * 0.2;
       const ty = dy <= 0 ? dy : dy * 0.2;
       const progress = Math.min(1, Math.max(tx / 120, -ty / 90));
@@ -598,7 +764,6 @@ export class ImageDockManager {
     card.addEventListener('pointerup', finishPointerSwipe);
     card.addEventListener('pointercancel', finishPointerSwipe);
 
-    // Two-finger trackpad horizontal swipe away
     let wheelAccumX = 0;
     card.addEventListener(
       'wheel',
@@ -609,7 +774,6 @@ export class ImageDockManager {
         }
         e.preventDefault();
 
-        // Support swiping right cleanly (standard or natural trackpad deltaX)
         wheelAccumX += Math.abs(e.deltaX);
         const visualX = Math.min(140, wheelAccumX * 0.9);
         card.style.transform = `translate3d(${visualX}px, 0, 0)`;
@@ -637,9 +801,6 @@ export class ImageDockManager {
     );
   }
 
-  /**
-   * Called when background broadcasts HIDE_IMAGE_SHELF (dismissed from another tab).
-   */
   hideFromRemote(shelfToken?: string): void {
     if (shelfToken && this.activeShelfToken && shelfToken !== this.activeShelfToken) {
       return;
@@ -648,7 +809,29 @@ export class ImageDockManager {
   }
 
   private dismissUser(direction: 'right' | 'up'): void {
+    if (this.dismissing) return;
+    const token = this.activeShelfToken;
+    if (this.itemCount > 1 && token) {
+      // More items remain in stack: let background immediately promote the next item
+      this.onDismissShelf(token);
+      return;
+    }
     this.animateAndCleanup(direction, true);
+  }
+
+  private dismissAllUser(): void {
+    if (this.dismissing) return;
+    this.dismissing = true;
+    this.onClearAll();
+    const card = this.cardEl;
+    if (card) {
+      card.style.transform = '';
+      card.style.opacity = '';
+      card.classList.add('closing');
+      window.setTimeout(() => this.cleanupLocalDom(), 210);
+    } else {
+      this.cleanupLocalDom();
+    }
   }
 
   private animateAndCleanup(direction: 'right' | 'up', notifyBackground: boolean): void {
@@ -679,11 +862,17 @@ export class ImageDockManager {
       window.clearTimeout(this.wheelResetTimer);
       this.wheelResetTimer = null;
     }
-    if (this.activeBlobUrl) {
-      URL.revokeObjectURL(this.activeBlobUrl);
-      this.activeBlobUrl = null;
+    for (const url of this.blobUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore
+      }
     }
+    this.blobUrls = [];
+    this.currentSignature = null;
     this.activeShelfToken = null;
+    this.itemCount = 0;
     this.cardEl = null;
     this.dismissing = false;
     if (this.host) {

@@ -1,7 +1,7 @@
 {
   "name": "extools",
-  "version": "1.1.1",
-  "description": "exTools — minimal Chrome extension adding smart right-click tools (video to gif under 50mb and draggable png image shelf).",
+  "version": "1.2.0",
+  "description": "exTools — minimal local Chrome extension for right-click & drag-and-drop media and web tools.",
   "private": true,
   "type": "module",
   "scripts": {

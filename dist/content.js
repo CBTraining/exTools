@@ -82,9 +82,205 @@
     return `${deriveMediaStem(srcUrl, pageUrl, "image")}.png`;
   }
 
+  // src/shared/theme.ts
+  var SYSTEM_FONT_FAMILY = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+
+  // src/content/color-picker.ts
+  var PICKER_HOST_ID = "extools-eyedropper-host";
+  function getEyeDropperCtor() {
+    const ctor = window.EyeDropper;
+    return typeof ctor === "function" ? ctor : null;
+  }
+  function hexToRgbString(hex) {
+    const clean = hex.replace(/^#/, "");
+    if (!/^[0-9a-f]{6}$/i.test(clean)) return "";
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  var PICKER_STYLES = `
+  :host {
+    all: initial;
+    position: fixed;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2147483647;
+    font-family: ${SYSTEM_FONT_FAMILY};
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+    font-family: inherit;
+    box-shadow: none !important;
+  }
+
+  .pill {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px 9px 14px;
+    background: rgba(0, 0, 0, 0.9);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    color: #ffffff;
+    animation: cc-pick-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes cc-pick-in {
+    from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  .pick-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border: none;
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    color: #080a0c;
+    font-size: 12px;
+    font-weight: 650;
+    padding: 5px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: filter 0.14s ease, transform 0.1s ease;
+  }
+
+  .pick-btn:hover {
+    filter: brightness(1.06);
+  }
+
+  .pick-btn:active {
+    transform: scale(0.97);
+  }
+
+  .hint {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.85);
+    white-space: nowrap;
+  }
+
+  .close-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .close-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+  }
+`;
+  var ColorPickerManager = class {
+    constructor(onPicked, onError) {
+      this.onPicked = onPicked;
+      this.onError = onError;
+    }
+    host = null;
+    onKeyBound = null;
+    async start() {
+      this.closePrompt();
+      const Ctor = getEyeDropperCtor();
+      if (!Ctor) {
+        this.onError("EyeDropper is not supported on this browser version.");
+        return;
+      }
+      try {
+        const picker = new Ctor();
+        const result = await picker.open();
+        this.handleResult(result.sRGBHex);
+      } catch (err) {
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "AbortError") {
+          return;
+        }
+        this.showGesturePill(Ctor);
+      }
+    }
+    handleResult(rawHex) {
+      const hex = rawHex.trim().toLowerCase();
+      const rgb = hexToRgbString(hex);
+      this.onPicked(hex, rgb);
+    }
+    showGesturePill(Ctor) {
+      this.closePrompt();
+      const host = document.createElement("div");
+      host.id = PICKER_HOST_ID;
+      const shadow = host.attachShadow({ mode: "closed" });
+      const style = document.createElement("style");
+      style.textContent = PICKER_STYLES;
+      shadow.appendChild(style);
+      const pill = document.createElement("div");
+      pill.className = "pill";
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      hint.textContent = "Ready to sample a color";
+      const pickBtn = document.createElement("button");
+      pickBtn.type = "button";
+      pickBtn.className = "pick-btn";
+      pickBtn.textContent = "Open eyedropper";
+      pickBtn.addEventListener("click", () => {
+        this.closePrompt();
+        const picker = new Ctor();
+        void picker.open().then((res) => this.handleResult(res.sRGBHex)).catch((err) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          this.onError("Could not open eyedropper on this page.");
+        });
+      });
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "close-btn";
+      closeBtn.textContent = "\xD7";
+      closeBtn.title = "Cancel";
+      closeBtn.addEventListener("click", () => this.closePrompt());
+      pill.appendChild(hint);
+      pill.appendChild(pickBtn);
+      pill.appendChild(closeBtn);
+      shadow.appendChild(pill);
+      (document.documentElement || document.body).appendChild(host);
+      this.host = host;
+      this.onKeyBound = (e) => {
+        if (e.key === "Escape") this.closePrompt();
+      };
+      window.addEventListener("keydown", this.onKeyBound, true);
+    }
+    closePrompt() {
+      if (this.onKeyBound) {
+        window.removeEventListener("keydown", this.onKeyBound, true);
+        this.onKeyBound = null;
+      }
+      if (this.host) {
+        this.host.remove();
+        this.host = null;
+      }
+      const existing = document.getElementById(PICKER_HOST_ID);
+      if (existing) existing.remove();
+    }
+  };
+
   // src/offscreen/size-planner.ts
   var MIN_WIDTH = 96;
   var MIN_HEIGHT = 54;
+  function computeEffectiveGifDuration(clipDurationSec, speed = 1, playbackMode = "normal") {
+    const safeClip = Math.max(0.1, clipDurationSec);
+    const safeSpeed = Math.max(0.25, Math.min(4, Number.isFinite(speed) ? speed : 1));
+    const scaled = Math.max(0.1, safeClip / safeSpeed);
+    return playbackMode === "boomerang" ? scaled * 2 : scaled;
+  }
   function estimatedBytesPerPixel(maxColors) {
     if (maxColors <= 32) return 0.2;
     if (maxColors <= 64) return 0.28;
@@ -108,9 +304,6 @@
     const height = Math.max(MIN_HEIGHT, makeEven(width * aspect));
     return { width, height };
   }
-
-  // src/shared/theme.ts
-  var SYSTEM_FONT_FAMILY = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
   // src/content/custom-modal.ts
   var MODAL_HOST_ID = "extools-custom-modal-host";
@@ -587,6 +780,8 @@
       const state = {
         startSec: 0,
         endSec: Number(defaultEnd.toFixed(1)),
+        speed: 1,
+        playbackMode: "normal",
         fps: settings.gifDefaults.fps,
         maxWidth: settings.gifDefaults.maxWidth,
         maxColors: settings.gifDefaults.maxColors,
@@ -616,7 +811,7 @@
       h2.textContent = "Save as gif (custom)";
       const subtitle = document.createElement("div");
       subtitle.className = "subtitle";
-      subtitle.textContent = "Trim, tune quality, or enforce a strict file-size cap";
+      subtitle.textContent = "Trim, adjust speed or loop mode, and set a file-size cap";
       headingWrap.appendChild(h2);
       headingWrap.appendChild(subtitle);
       titleGroup.appendChild(logoBadge);
@@ -687,17 +882,24 @@
       };
       const refreshEstimate = () => {
         const clipDur = Math.max(0.1, state.endSec - state.startSec);
+        const effectiveDur = computeEffectiveGifDuration(
+          clipDur,
+          state.speed,
+          state.playbackMode
+        );
         const targetW = state.maxWidth > 0 ? state.maxWidth : Math.min(metadata.width, 1280);
         const dims = scaleDimensions(metadata.width, metadata.height, targetW);
         const rawEst = estimateGifBytes(
           dims.width,
           dims.height,
-          clipDur,
+          effectiveDur,
           state.fps,
           state.maxColors
         );
         const capBytes = getEffectiveCapBytes();
-        estimateLabel.textContent = `Clip ${clipDur.toFixed(1)}s \xB7 ${dims.width}\xD7${dims.height} \xB7 ${state.fps} fps`;
+        const modeSuffix = state.playbackMode !== "normal" ? ` \xB7 ${state.playbackMode}` : "";
+        const speedSuffix = state.speed !== 1 ? ` \xB7 ${state.speed}\xD7` : "";
+        estimateLabel.textContent = `${effectiveDur.toFixed(1)}s \xB7 ${dims.width}\xD7${dims.height} \xB7 ${state.fps} fps${speedSuffix}${modeSuffix}`;
         if (capBytes && rawEst > capBytes) {
           estimateVal.className = "estimate-value capped";
           estimateVal.textContent = `Auto-fit < ${formatBytes(capBytes)}`;
@@ -806,6 +1008,31 @@
         modal.appendChild(sec);
         return sec;
       }
+      addChipGroup(
+        "Speed",
+        [
+          { label: "0.5\xD7", value: 0.5 },
+          { label: "1\xD7", value: 1 },
+          { label: "1.5\xD7", value: 1.5 },
+          { label: "2\xD7", value: 2 }
+        ],
+        state.speed,
+        (v) => {
+          state.speed = v;
+        }
+      );
+      addChipGroup(
+        "Playback",
+        [
+          { label: "Normal", value: "normal" },
+          { label: "Reverse", value: "reverse" },
+          { label: "Boomerang", value: "boomerang" }
+        ],
+        state.playbackMode,
+        (v) => {
+          state.playbackMode = v;
+        }
+      );
       addChipGroup(
         "Frame rate",
         [8, 10, 12, 15, 20, 24].map((v) => ({ label: `${v} fps`, value: v })),
@@ -929,6 +1156,8 @@
           dither: state.dither,
           startTimeSec: Math.max(0, state.startSec),
           endTimeSec: Math.max(state.startSec + 0.2, state.endSec),
+          speed: state.speed,
+          playbackMode: state.playbackMode,
           maxBytes: getEffectiveCapBytes(),
           filename: state.filename.endsWith(".gif") ? state.filename : `${state.filename}.gif`
         };
@@ -984,13 +1213,13 @@
 
   .card {
     pointer-events: auto;
-    width: 224px;
+    width: 236px;
     background: rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.13);
-    border-radius: 13px;
+    border-radius: 15px;
     overflow: hidden;
     touch-action: none;
     animation: cc-dock-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1041,7 +1270,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 8px 10px 6px;
-    gap: 8px;
+    gap: 6px;
     cursor: grab;
     user-select: none;
   }
@@ -1072,10 +1301,45 @@
     white-space: nowrap;
   }
 
+  .count-pill {
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(45, 212, 191, 0.12);
+    border: 1px solid rgba(45, 212, 191, 0.28);
+    color: #2dd4bf;
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .clear-btn {
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+
+  .clear-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.25);
+    color: #ffffff;
+  }
+
   .close-btn {
     width: 22px;
     height: 22px;
-    border-radius: 6px;
+    border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.04);
     color: rgba(255, 255, 255, 0.72);
@@ -1098,7 +1362,7 @@
     position: relative;
     margin: 0 10px;
     height: 124px;
-    border-radius: 9px;
+    border-radius: 10px;
     border: 1px solid rgba(255, 255, 255, 0.09);
     background-color: rgba(255, 255, 255, 0.03);
     background-image:
@@ -1158,7 +1422,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 10px 9px;
+    padding: 8px 10px 8px;
     gap: 8px;
     cursor: grab;
     user-select: none;
@@ -1198,7 +1462,7 @@
     font-size: 11px;
     font-weight: 500;
     padding: 4px 8px;
-    border-radius: 7px;
+    border-radius: 8px;
     cursor: pointer;
     transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
   }
@@ -1210,6 +1474,48 @@
 
   .mini-btn:active {
     transform: scale(0.95);
+  }
+
+  .stack-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px 9px;
+  }
+
+  .stack-item {
+    position: relative;
+    width: 38px;
+    height: 32px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    overflow: hidden;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color 0.14s ease, transform 0.12s ease;
+  }
+
+  .stack-item:hover {
+    border-color: rgba(255, 255, 255, 0.32);
+    transform: translateY(-1px);
+  }
+
+  .stack-item.active {
+    border-color: #2dd4bf;
+  }
+
+  .stack-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    user-select: none;
+    -webkit-user-drag: element;
   }
 
   .accent-line {
@@ -1281,34 +1587,55 @@
     return new Blob([bytes], { type: "image/png" });
   }
   var ImageDockManager = class {
-    constructor(onDownloadPng, onDismissShelf) {
+    constructor(onDownloadPng, onDismissShelf, onSelectItem, onClearAll) {
       this.onDownloadPng = onDownloadPng;
       this.onDismissShelf = onDismissShelf;
+      this.onSelectItem = onSelectItem;
+      this.onClearAll = onClearAll;
       this.onPageHideBound = () => this.cleanupLocalDom();
     }
     host = null;
     cardEl = null;
-    activeBlobUrl = null;
+    blobUrls = [];
+    currentSignature = null;
     activeShelfToken = null;
+    itemCount = 0;
     dismissing = false;
     wheelResetTimer = null;
     onPageHideBound;
-    show(payload, writeToClipboard) {
-      if (this.activeShelfToken === payload.shelfToken && this.host && document.getElementById(DOCK_HOST_ID) && !this.dismissing) {
+    show(state, writeToClipboard) {
+      const items = state.items ?? [];
+      if (items.length === 0) {
+        this.cleanupLocalDom();
+        return;
+      }
+      const activePayload = items.find((i) => i.shelfToken === state.activeToken) ?? items[0];
+      const signature = `${activePayload.shelfToken}|${items.map((i) => i.shelfToken).join(",")}`;
+      if (this.currentSignature === signature && this.host && document.getElementById(DOCK_HOST_ID) && !this.dismissing) {
         if (writeToClipboard) {
-          void this.tryCopyBlobToClipboard(base64ToPngBlob(payload.pngBase64));
+          void this.tryCopyBlobToClipboard(base64ToPngBlob(activePayload.pngBase64));
         }
         return;
       }
       this.cleanupLocalDom();
-      const pngBlob = base64ToPngBlob(payload.pngBase64);
-      const pngFile = new File([pngBlob], payload.filename, { type: "image/png" });
-      const blobUrl = URL.createObjectURL(pngBlob);
-      this.activeBlobUrl = blobUrl;
-      this.activeShelfToken = payload.shelfToken;
+      const hydrated = items.map((payload) => {
+        const blob = base64ToPngBlob(payload.pngBase64);
+        const file = new File([blob], payload.filename, { type: "image/png" });
+        const blobUrl = URL.createObjectURL(blob);
+        this.blobUrls.push(blobUrl);
+        return { payload, blob, file, blobUrl };
+      });
+      const activeIdx = Math.max(
+        0,
+        hydrated.findIndex((h) => h.payload.shelfToken === activePayload.shelfToken)
+      );
+      const active = hydrated[activeIdx];
+      this.currentSignature = signature;
+      this.activeShelfToken = active.payload.shelfToken;
+      this.itemCount = hydrated.length;
       this.dismissing = false;
       if (writeToClipboard) {
-        void this.tryCopyBlobToClipboard(pngBlob);
+        void this.tryCopyBlobToClipboard(active.blob);
       }
       const host = document.createElement("div");
       host.id = DOCK_HOST_ID;
@@ -1328,22 +1655,63 @@
       titleText.className = "title-text";
       titleText.textContent = "Ready as png";
       titleWrap.appendChild(titleText);
+      if (hydrated.length > 1) {
+        const countPill = document.createElement("span");
+        countPill.className = "count-pill";
+        countPill.textContent = `${activeIdx + 1}/${hydrated.length}`;
+        titleWrap.appendChild(countPill);
+      }
       topRow.appendChild(titleWrap);
+      const topActions = document.createElement("div");
+      topActions.className = "top-actions";
+      if (hydrated.length > 1) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "clear-btn";
+        clearBtn.textContent = "Clear";
+        clearBtn.title = "Dismiss all images in stack";
+        clearBtn.addEventListener("click", () => this.dismissAllUser());
+        topActions.appendChild(clearBtn);
+      }
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "close-btn";
       closeBtn.textContent = "\xD7";
-      closeBtn.title = "Dismiss";
+      closeBtn.title = hydrated.length > 1 ? "Dismiss this image" : "Dismiss";
       closeBtn.addEventListener("click", () => this.dismissUser("right"));
-      topRow.appendChild(closeBtn);
+      topActions.appendChild(closeBtn);
+      topRow.appendChild(topActions);
       card.appendChild(topRow);
+      const bindDragData = (event, item) => {
+        card.classList.add("dragging");
+        const dt = event.dataTransfer;
+        if (!dt) return;
+        dt.effectAllowed = "copy";
+        try {
+          dt.items.clear();
+          dt.items.add(item.file);
+        } catch {
+        }
+        try {
+          dt.setData("DownloadURL", `image/png:${item.payload.filename}:${item.blobUrl}`);
+        } catch {
+        }
+        try {
+          dt.setData("text/uri-list", item.blobUrl);
+          dt.setData("text/plain", item.payload.filename);
+        } catch {
+        }
+      };
+      const onDragEnd = () => {
+        card.classList.remove("dragging");
+      };
       const stage = document.createElement("div");
       stage.className = "thumb-stage";
       stage.draggable = true;
       const img = document.createElement("img");
       img.className = "thumb-img";
-      img.src = blobUrl;
-      img.alt = payload.filename;
+      img.src = active.blobUrl;
+      img.alt = active.payload.filename;
       img.decoding = "async";
       img.draggable = true;
       stage.appendChild(img);
@@ -1351,30 +1719,7 @@
       dragHint.className = "drag-hint";
       dragHint.textContent = "Drag out as png";
       stage.appendChild(dragHint);
-      const onDragStart = (event) => {
-        card.classList.add("dragging");
-        const dt = event.dataTransfer;
-        if (!dt) return;
-        dt.effectAllowed = "copy";
-        try {
-          dt.items.clear();
-          dt.items.add(pngFile);
-        } catch {
-        }
-        try {
-          dt.setData("DownloadURL", `image/png:${payload.filename}:${blobUrl}`);
-        } catch {
-        }
-        try {
-          dt.setData("text/uri-list", blobUrl);
-          dt.setData("text/plain", payload.filename);
-        } catch {
-        }
-      };
-      const onDragEnd = () => {
-        card.classList.remove("dragging");
-      };
-      stage.addEventListener("dragstart", onDragStart);
+      stage.addEventListener("dragstart", (e) => bindDragData(e, active));
       stage.addEventListener("dragend", onDragEnd);
       card.appendChild(stage);
       const metaRow = document.createElement("div");
@@ -1383,11 +1728,11 @@
       metaText.className = "meta-text";
       const fileName = document.createElement("div");
       fileName.className = "file-name";
-      fileName.textContent = payload.filename;
-      fileName.title = payload.filename;
+      fileName.textContent = active.payload.filename;
+      fileName.title = active.payload.filename;
       const fileStats = document.createElement("div");
       fileStats.className = "file-stats";
-      fileStats.textContent = `${payload.width}\xD7${payload.height} \xB7 ${formatBytes(payload.bytes)}`;
+      fileStats.textContent = `${active.payload.width}\xD7${active.payload.height} \xB7 ${formatBytes(active.payload.bytes)}`;
       metaText.appendChild(fileName);
       metaText.appendChild(fileStats);
       metaRow.appendChild(metaText);
@@ -1398,7 +1743,7 @@
       copyBtn.className = "mini-btn";
       copyBtn.textContent = "Copy";
       copyBtn.addEventListener("click", () => {
-        void this.tryCopyBlobToClipboard(pngBlob).then((ok) => {
+        void this.tryCopyBlobToClipboard(active.blob).then((ok) => {
           copyBtn.textContent = ok ? "Copied" : "Copy";
           window.setTimeout(() => {
             copyBtn.textContent = "Copy";
@@ -1410,27 +1755,56 @@
       saveBtn.className = "mini-btn";
       saveBtn.textContent = "Save";
       saveBtn.addEventListener("click", () => {
-        this.onDownloadPng(payload.shelfToken);
+        this.onDownloadPng(active.payload.shelfToken);
       });
       btnGroup.appendChild(copyBtn);
       btnGroup.appendChild(saveBtn);
       metaRow.appendChild(btnGroup);
       card.appendChild(metaRow);
+      let stackStrip = null;
+      if (hydrated.length > 1) {
+        stackStrip = document.createElement("div");
+        stackStrip.className = "stack-strip";
+        for (const item of hydrated) {
+          const thumbBtn = document.createElement("button");
+          thumbBtn.type = "button";
+          thumbBtn.className = `stack-item ${item.payload.shelfToken === active.payload.shelfToken ? "active" : ""}`;
+          thumbBtn.title = `${item.payload.filename} \xB7 click to preview or drag out`;
+          thumbBtn.draggable = true;
+          const miniImg = document.createElement("img");
+          miniImg.src = item.blobUrl;
+          miniImg.alt = item.payload.filename;
+          miniImg.draggable = true;
+          thumbBtn.appendChild(miniImg);
+          thumbBtn.addEventListener("click", () => {
+            if (item.payload.shelfToken !== this.activeShelfToken) {
+              this.onSelectItem(item.payload.shelfToken);
+            }
+          });
+          thumbBtn.addEventListener("dragstart", (e) => {
+            e.stopPropagation();
+            bindDragData(e, item);
+          });
+          thumbBtn.addEventListener("dragend", onDragEnd);
+          stackStrip.appendChild(thumbBtn);
+        }
+        card.appendChild(stackStrip);
+      }
       const accentLine = document.createElement("div");
       accentLine.className = "accent-line";
       card.appendChild(accentLine);
-      this.attachSwipeToDismiss(card, stage);
+      this.attachSwipeToDismiss(card, stage, stackStrip);
       shadow.appendChild(card);
       (document.documentElement || document.body).appendChild(host);
       this.host = host;
       window.addEventListener("pagehide", this.onPageHideBound, { once: true });
     }
     /**
-     * Supports dismissing the card by:
+     * Supports dismissing the active image by:
      *  1) Pointer swipe right or up on the card chrome (outside thumbnail drag & buttons)
      *  2) Horizontal two-finger trackpad swipe (`wheel` deltaX) anywhere on the card
      */
-    attachSwipeToDismiss(card, stage) {
+    attachSwipeToDismiss(card, stage, stackStrip) {
       let pointerId = null;
       let startX = 0;
       let startY = 0;
@@ -1442,6 +1816,7 @@
         const target = e.target;
         if (!target) return;
         if (stage.contains(target)) return;
+        if (stackStrip && stackStrip.contains(target)) return;
         if (target instanceof Element && target.closest("button")) return;
         pointerId = e.pointerId;
         startX = e.clientX;
@@ -1518,9 +1893,6 @@
         { passive: false }
       );
     }
-    /**
-     * Called when background broadcasts HIDE_IMAGE_SHELF (dismissed from another tab).
-     */
     hideFromRemote(shelfToken) {
       if (shelfToken && this.activeShelfToken && shelfToken !== this.activeShelfToken) {
         return;
@@ -1528,7 +1900,27 @@
       this.animateAndCleanup("right", false);
     }
     dismissUser(direction) {
+      if (this.dismissing) return;
+      const token = this.activeShelfToken;
+      if (this.itemCount > 1 && token) {
+        this.onDismissShelf(token);
+        return;
+      }
       this.animateAndCleanup(direction, true);
+    }
+    dismissAllUser() {
+      if (this.dismissing) return;
+      this.dismissing = true;
+      this.onClearAll();
+      const card = this.cardEl;
+      if (card) {
+        card.style.transform = "";
+        card.style.opacity = "";
+        card.classList.add("closing");
+        window.setTimeout(() => this.cleanupLocalDom(), 210);
+      } else {
+        this.cleanupLocalDom();
+      }
     }
     animateAndCleanup(direction, notifyBackground) {
       if (this.dismissing) return;
@@ -1555,11 +1947,16 @@
         window.clearTimeout(this.wheelResetTimer);
         this.wheelResetTimer = null;
       }
-      if (this.activeBlobUrl) {
-        URL.revokeObjectURL(this.activeBlobUrl);
-        this.activeBlobUrl = null;
+      for (const url of this.blobUrls) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+        }
       }
+      this.blobUrls = [];
+      this.currentSignature = null;
       this.activeShelfToken = null;
+      this.itemCount = 0;
       this.cardEl = null;
       this.dismissing = false;
       if (this.host) {
@@ -1910,17 +2307,27 @@
       header.className = "header";
       const iconWrap = document.createElement("div");
       iconWrap.className = "icon-wrap";
-      iconWrap.appendChild(
-        createGradientSvg(
-          isDone ? "done" : isError ? "error" : isCancelled ? "cancelled" : "spinner"
-        )
-      );
+      if (update.accentColor && /^#[0-9a-f]{6}$/i.test(update.accentColor)) {
+        const swatch = document.createElement("div");
+        swatch.style.width = "14px";
+        swatch.style.height = "14px";
+        swatch.style.borderRadius = "4px";
+        swatch.style.background = update.accentColor;
+        swatch.style.border = "1px solid rgba(255,255,255,0.35)";
+        iconWrap.appendChild(swatch);
+      } else {
+        iconWrap.appendChild(
+          createGradientSvg(
+            isDone ? "done" : isError ? "error" : isCancelled ? "cancelled" : "spinner"
+          )
+        );
+      }
       header.appendChild(iconWrap);
       const titleWrap = document.createElement("div");
       titleWrap.className = "title-wrap";
       const brand = document.createElement("div");
       brand.className = "brand";
-      brand.textContent = "exTools \xB7 gif";
+      brand.textContent = `exTools \xB7 ${update.category || "gif"}`;
       titleWrap.appendChild(brand);
       const label = document.createElement("div");
       label.className = "label";
@@ -1947,7 +2354,8 @@
         detail.textContent = detailText;
         toast.appendChild(detail);
       }
-      if (!isError && !isCancelled) {
+      const hideProgressForInstantUtility = isDone && update.category && (update.category === "link" || update.category === "color" || update.category === "frame");
+      if (!isError && !isCancelled && !hideProgressForInstantUtility) {
         const progressRow = document.createElement("div");
         progressRow.className = "progress-row";
         const track = document.createElement("div");
@@ -1996,6 +2404,7 @@
   // src/content/video-drop-zone.ts
   var DROP_HOST_ID = "extools-video-drop-host";
   var VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|ogv|ogg|mkv|avi)$/i;
+  var IMAGE_EXT_RE = /\.(png|jpe?g|webp|avif|gif|bmp|svg)$/i;
   var DROP_STYLES = `
   :host {
     all: initial;
@@ -2015,9 +2424,25 @@
     box-shadow: none !important;
   }
 
+  .tray {
+    pointer-events: auto;
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    animation: cc-drop-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tray.closing {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+    pointer-events: none;
+  }
+
   .zone {
     pointer-events: auto;
-    width: 316px;
+    min-width: 240px;
+    max-width: 316px;
     background: rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -2025,8 +2450,14 @@
     border: 1.5px dashed rgba(255, 255, 255, 0.24);
     border-radius: 15px;
     overflow: hidden;
-    animation: cc-drop-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, opacity 0.18s ease;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease;
+  }
+
+  .zone.single {
+    width: 320px;
   }
 
   .zone.over {
@@ -2035,10 +2466,8 @@
     transform: scale(1.03);
   }
 
-  .zone.closing {
-    opacity: 0;
-    transform: translateY(10px) scale(0.97);
-    pointer-events: none;
+  .zone.over.compress {
+    border-color: #a855f7;
   }
 
   @keyframes cc-drop-in {
@@ -2055,13 +2484,13 @@
   .inner {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 14px 16px;
+    gap: 11px;
+    padding: 13px 15px;
   }
 
   .icon-box {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 10px;
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -2078,8 +2507,8 @@
   }
 
   .icon-box svg {
-    width: 18px;
-    height: 18px;
+    width: 17px;
+    height: 17px;
     display: block;
   }
 
@@ -2089,16 +2518,18 @@
   }
 
   .title {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     color: #ffffff;
     letter-spacing: -0.01em;
+    white-space: nowrap;
   }
 
   .subtitle {
     margin-top: 2px;
     font-size: 11px;
     color: rgba(255, 255, 255, 0.62);
+    white-space: nowrap;
   }
 
   .accent-line {
@@ -2108,6 +2539,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .tray,
     .zone,
     .icon-box {
       animation: none !important;
@@ -2116,13 +2548,14 @@
   }
 `;
   var SVG_NS4 = "http://www.w3.org/2000/svg";
-  function createDropVideoIconSvg() {
+  function createDropIconSvg(kind) {
     const svg = document.createElementNS(SVG_NS4, "svg");
     svg.setAttribute("viewBox", "0 0 20 20");
     svg.setAttribute("fill", "none");
     const defs = document.createElementNS(SVG_NS4, "defs");
     const grad = document.createElementNS(SVG_NS4, "linearGradient");
-    grad.setAttribute("id", "cc-drop-grad");
+    const gradId = `cc-drop-grad-${kind}`;
+    grad.setAttribute("id", gradId);
     grad.setAttribute("x1", "0%");
     grad.setAttribute("y1", "0%");
     grad.setAttribute("x2", "100%");
@@ -2132,49 +2565,75 @@
     s1.setAttribute("stop-color", "#a3e635");
     const s2 = document.createElementNS(SVG_NS4, "stop");
     s2.setAttribute("offset", "100%");
-    s2.setAttribute("stop-color", "#2dd4bf");
+    s2.setAttribute("stop-color", kind === "compress" ? "#a855f7" : "#2dd4bf");
     grad.appendChild(s1);
     grad.appendChild(s2);
     defs.appendChild(grad);
     svg.appendChild(defs);
-    const arrow = document.createElementNS(SVG_NS4, "path");
-    arrow.setAttribute("d", "M10 3.5V12.2M10 12.2L6.6 8.8M10 12.2L13.4 8.8");
-    arrow.setAttribute("stroke", "url(#cc-drop-grad)");
-    arrow.setAttribute("stroke-width", "1.8");
-    arrow.setAttribute("stroke-linecap", "round");
-    arrow.setAttribute("stroke-linejoin", "round");
-    svg.appendChild(arrow);
-    const tray = document.createElementNS(SVG_NS4, "path");
-    tray.setAttribute("d", "M4 13.8V15.2C4 16 4.6 16.5 5.4 16.5H14.6C15.4 16.5 16 16 16 15.2V13.8");
-    tray.setAttribute("stroke", "url(#cc-drop-grad)");
-    tray.setAttribute("stroke-width", "1.8");
-    tray.setAttribute("stroke-linecap", "round");
-    svg.appendChild(tray);
+    if (kind === "compress") {
+      const p1 = document.createElementNS(SVG_NS4, "path");
+      p1.setAttribute("d", "M4.5 5.5L8.5 9.5M8.5 9.5H5.5M8.5 9.5V6.5");
+      p1.setAttribute("stroke", `url(#${gradId})`);
+      p1.setAttribute("stroke-width", "1.7");
+      p1.setAttribute("stroke-linecap", "round");
+      p1.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(p1);
+      const p2 = document.createElementNS(SVG_NS4, "path");
+      p2.setAttribute("d", "M15.5 14.5L11.5 10.5M11.5 10.5H14.5M11.5 10.5V13.5");
+      p2.setAttribute("stroke", `url(#${gradId})`);
+      p2.setAttribute("stroke-width", "1.7");
+      p2.setAttribute("stroke-linecap", "round");
+      p2.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(p2);
+    } else {
+      const arrow = document.createElementNS(SVG_NS4, "path");
+      arrow.setAttribute("d", "M10 3.5V12.2M10 12.2L6.6 8.8M10 12.2L13.4 8.8");
+      arrow.setAttribute("stroke", `url(#${gradId})`);
+      arrow.setAttribute("stroke-width", "1.8");
+      arrow.setAttribute("stroke-linecap", "round");
+      arrow.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(arrow);
+      const tray = document.createElementNS(SVG_NS4, "path");
+      tray.setAttribute("d", "M4 13.8V15.2C4 16 4.6 16.5 5.4 16.5H14.6C15.4 16.5 16 16 16 15.2V13.8");
+      tray.setAttribute("stroke", `url(#${gradId})`);
+      tray.setAttribute("stroke-width", "1.8");
+      tray.setAttribute("stroke-linecap", "round");
+      svg.appendChild(tray);
+    }
     return svg;
   }
-  function isDraggingVideoFile(event, isInternalDrag = false) {
-    if (isInternalDrag) return false;
+  function detectDraggedMediaKind(event, isInternalDrag = false) {
+    if (isInternalDrag) return null;
     const dt = event.dataTransfer;
-    if (!dt) return false;
+    if (!dt) return null;
     const hasFilesType = dt.types && Array.from(dt.types).includes("Files");
-    if (!hasFilesType) return false;
+    if (!hasFilesType) return null;
     const items = dt.items;
     if (items && items.length > 0) {
       let sawFileItem = false;
-      let sawVideoOrUnknown = false;
+      let sawVideo = false;
+      let sawImage = false;
+      let sawUnknown = false;
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (item.kind !== "file") continue;
         sawFileItem = true;
-        if (!item.type || item.type.startsWith("video/")) {
-          sawVideoOrUnknown = true;
+        if (item.type.startsWith("video/")) {
+          sawVideo = true;
+        } else if (item.type.startsWith("image/")) {
+          sawImage = true;
+        } else if (!item.type) {
+          sawUnknown = true;
         }
       }
       if (sawFileItem) {
-        return sawVideoOrUnknown;
+        if (sawVideo && !sawImage) return "video";
+        if (sawImage && !sawVideo) return "image";
+        if (sawVideo || sawImage || sawUnknown) return "unknown";
+        return null;
       }
     }
-    return true;
+    return "unknown";
   }
   function extractDroppedVideoFile(event) {
     const files = event.dataTransfer?.files;
@@ -2187,19 +2646,37 @@
     }
     return null;
   }
+  function extractDroppedImageFile(event) {
+    const files = event.dataTransfer?.files;
+    if (!files || files.length === 0) return null;
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (file.size > 0 && file.size <= MAX_FETCH_IMAGE_BYTES && (file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name))) {
+        return file;
+      }
+    }
+    return null;
+  }
   var VideoDropZoneManager = class {
-    constructor(onVideoDropped, onUnsupportedFile) {
+    constructor(onVideoDropped, onImageDropped, onUnsupportedFile) {
       this.onVideoDropped = onVideoDropped;
+      this.onImageDropped = onImageDropped;
       this.onUnsupportedFile = onUnsupportedFile;
     }
     host = null;
-    zoneEl = null;
-    titleEl = null;
+    trayEl = null;
+    activeKind = null;
+    imageCompressCapMb = 10;
     watchdogTimer = null;
     closing = false;
-    show() {
+    setImageCompressCapMb(mb) {
+      if (Number.isFinite(mb) && mb >= 1 && mb <= 50) {
+        this.imageCompressCapMb = Math.round(mb);
+      }
+    }
+    show(kind = "video") {
       this.resetWatchdog();
-      if (this.host && document.getElementById(DROP_HOST_ID) && !this.closing) {
+      if (this.host && document.getElementById(DROP_HOST_ID) && !this.closing && this.activeKind === kind) {
         return;
       }
       this.removeImmediate();
@@ -2209,91 +2686,143 @@
       const style = document.createElement("style");
       style.textContent = DROP_STYLES;
       shadow.appendChild(style);
-      const zone = document.createElement("div");
-      zone.className = "zone";
-      const inner = document.createElement("div");
-      inner.className = "inner";
-      const iconBox = document.createElement("div");
-      iconBox.className = "icon-box";
-      iconBox.appendChild(createDropVideoIconSvg());
-      inner.appendChild(iconBox);
-      const textCol = document.createElement("div");
-      textCol.className = "text-col";
-      const title = document.createElement("div");
-      title.className = "title";
-      title.textContent = "Drop video to convert to gif";
-      const subtitle = document.createElement("div");
-      subtitle.className = "subtitle";
-      subtitle.textContent = "mp4, mov, webm \xB7 original size \xB7 under 50mb";
-      textCol.appendChild(title);
-      textCol.appendChild(subtitle);
-      inner.appendChild(textCol);
-      zone.appendChild(inner);
-      const accent = document.createElement("div");
-      accent.className = "accent-line";
-      zone.appendChild(accent);
-      let zoneDepth = 0;
-      zone.addEventListener("dragenter", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        zoneDepth++;
-        zone.classList.add("over");
-        title.textContent = "Release to convert to gif";
-        this.resetWatchdog();
-      });
-      zone.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.dataTransfer) {
-          e.dataTransfer.dropEffect = "copy";
-        }
-        zone.classList.add("over");
-        this.resetWatchdog();
-      });
-      zone.addEventListener("dragleave", (e) => {
-        e.stopPropagation();
-        zoneDepth = Math.max(0, zoneDepth - 1);
-        if (zoneDepth === 0) {
-          zone.classList.remove("over");
-          title.textContent = "Drop video to convert to gif";
-        }
-      });
-      zone.addEventListener("drop", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        zoneDepth = 0;
-        const file = extractDroppedVideoFile(e);
-        const firstDropped = e.dataTransfer?.files?.[0];
-        this.hide();
-        if (file) {
-          this.onVideoDropped(file);
-        } else if (firstDropped && this.onUnsupportedFile) {
-          this.onUnsupportedFile(firstDropped.name || "file");
-        }
-      });
-      shadow.appendChild(zone);
+      const tray = document.createElement("div");
+      tray.className = "tray";
+      const createTarget = (opts) => {
+        const zone = document.createElement("div");
+        zone.className = `zone${opts.single ? " single" : ""}${opts.compressStyle ? " compress" : ""}`;
+        const inner = document.createElement("div");
+        inner.className = "inner";
+        const iconBox = document.createElement("div");
+        iconBox.className = "icon-box";
+        iconBox.appendChild(createDropIconSvg(opts.icon));
+        inner.appendChild(iconBox);
+        const textCol = document.createElement("div");
+        textCol.className = "text-col";
+        const title = document.createElement("div");
+        title.className = "title";
+        title.textContent = opts.idleTitle;
+        const subtitle = document.createElement("div");
+        subtitle.className = "subtitle";
+        subtitle.textContent = opts.subtitle;
+        textCol.appendChild(title);
+        textCol.appendChild(subtitle);
+        inner.appendChild(textCol);
+        zone.appendChild(inner);
+        const accent = document.createElement("div");
+        accent.className = "accent-line";
+        zone.appendChild(accent);
+        let depth = 0;
+        zone.addEventListener("dragenter", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          depth++;
+          zone.classList.add("over");
+          title.textContent = opts.hoverTitle;
+          this.resetWatchdog();
+        });
+        zone.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.dataTransfer) {
+            e.dataTransfer.dropEffect = "copy";
+          }
+          zone.classList.add("over");
+          this.resetWatchdog();
+        });
+        zone.addEventListener("dragleave", (e) => {
+          e.stopPropagation();
+          depth = Math.max(0, depth - 1);
+          if (depth === 0) {
+            zone.classList.remove("over");
+            title.textContent = opts.idleTitle;
+          }
+        });
+        zone.addEventListener("drop", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          depth = 0;
+          const videoFile = extractDroppedVideoFile(e);
+          const imageFile = !videoFile ? extractDroppedImageFile(e) : null;
+          const firstDropped = e.dataTransfer?.files?.[0];
+          this.hide();
+          if (videoFile) {
+            this.onVideoDropped(videoFile);
+          } else if (imageFile) {
+            this.onImageDropped(imageFile, opts.imageMode);
+          } else if (firstDropped && this.onUnsupportedFile) {
+            this.onUnsupportedFile(firstDropped.name || "file");
+          }
+        });
+        return zone;
+      };
+      const cap = this.imageCompressCapMb;
+      if (kind === "video") {
+        tray.appendChild(
+          createTarget({
+            icon: "arrow",
+            idleTitle: "Drop video to convert to gif",
+            hoverTitle: "Release to convert to gif",
+            subtitle: "mp4, mov, webm \xB7 original size \xB7 under 50mb",
+            single: true,
+            imageMode: "png"
+          })
+        );
+      } else if (kind === "image") {
+        tray.appendChild(
+          createTarget({
+            icon: "arrow",
+            idleTitle: "Convert to png",
+            hoverTitle: "Release for lossless png",
+            subtitle: "Save png & add to top-right dock",
+            imageMode: "png"
+          })
+        );
+        tray.appendChild(
+          createTarget({
+            icon: "compress",
+            idleTitle: `Compress under ${cap}mb`,
+            hoverTitle: `Release to fit under ${cap}mb`,
+            subtitle: "Auto-shrink & download locally",
+            compressStyle: true,
+            imageMode: "compress"
+          })
+        );
+      } else {
+        tray.appendChild(
+          createTarget({
+            icon: "arrow",
+            idleTitle: "Drop video or image",
+            hoverTitle: "Release to convert",
+            subtitle: "Video \u2192 gif (<50mb) \xB7 Image \u2192 png",
+            imageMode: "png"
+          })
+        );
+        tray.appendChild(
+          createTarget({
+            icon: "compress",
+            idleTitle: `Compress image (<${cap}mb)`,
+            hoverTitle: `Release to fit under ${cap}mb`,
+            subtitle: "Auto-shrink large images locally",
+            compressStyle: true,
+            imageMode: "compress"
+          })
+        );
+      }
+      shadow.appendChild(tray);
       (document.documentElement || document.body).appendChild(host);
       this.host = host;
-      this.zoneEl = zone;
-      this.titleEl = title;
+      this.trayEl = tray;
+      this.activeKind = kind;
       this.closing = false;
-    }
-    refreshActivity() {
-      if (this.host && !this.closing) {
-        this.resetWatchdog();
-      }
     }
     hide() {
       this.clearWatchdog();
       if (!this.host || this.closing) return;
       this.closing = true;
-      const zone = this.zoneEl;
-      if (zone) {
-        zone.classList.remove("over");
-        zone.classList.add("closing");
-        if (this.titleEl) {
-          this.titleEl.textContent = "Drop video to convert to gif";
-        }
+      const tray = this.trayEl;
+      if (tray) {
+        tray.classList.add("closing");
         window.setTimeout(() => this.removeImmediate(), 190);
       } else {
         this.removeImmediate();
@@ -2314,8 +2843,8 @@
     removeImmediate() {
       this.clearWatchdog();
       this.closing = false;
-      this.zoneEl = null;
-      this.titleEl = null;
+      this.trayEl = null;
+      this.activeKind = null;
       if (this.host) {
         this.host.remove();
         this.host = null;
@@ -2427,6 +2956,75 @@
       suggestedFilename: deriveGifFilename(srcUrl, pageUrl),
       previewDataUrl: capturePreviewThumbnail(video)
     };
+  }
+  async function captureVideoFrameInPage(video, fallbackSrcUrl) {
+    const srcUrl = resolveVideoSrcUrl(video, fallbackSrcUrl);
+    const pageUrl = window.location.href;
+    const currentTime = video && Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
+    const suggestedFilename = derivePngFilename(srcUrl, pageUrl).replace(
+      /\.png$/i,
+      `_frame_${Math.round(currentTime * 10)}ds.png`
+    );
+    if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+      return {
+        ok: false,
+        srcUrl,
+        currentTime,
+        suggestedFilename,
+        tainted: Boolean(srcUrl),
+        error: "Video frame is not ready yet."
+      };
+    }
+    try {
+      const maxDim = 4096;
+      const rawW = video.videoWidth;
+      const rawH = video.videoHeight;
+      const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+      const width = Math.max(1, Math.round(rawW * scale));
+      const height = Math.max(1, Math.round(rawH * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        return { ok: false, srcUrl, currentTime, suggestedFilename, error: "Canvas unavailable" };
+      }
+      ctx.drawImage(video, 0, 0, width, height);
+      const pngBlob = await new Promise(
+        (resolve) => canvas.toBlob((out) => resolve(out), "image/png")
+      );
+      canvas.width = 0;
+      canvas.height = 0;
+      if (!pngBlob) {
+        return {
+          ok: false,
+          srcUrl,
+          currentTime,
+          suggestedFilename,
+          tainted: true,
+          error: "Could not read frame pixels."
+        };
+      }
+      const pngBase64 = await blobToBase64(pngBlob);
+      return {
+        ok: true,
+        pngBase64,
+        width,
+        height,
+        srcUrl,
+        currentTime,
+        suggestedFilename
+      };
+    } catch {
+      return {
+        ok: false,
+        srcUrl,
+        currentTime,
+        suggestedFilename,
+        tainted: true,
+        error: "Video canvas is cross-origin protected."
+      };
+    }
   }
   function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
@@ -2649,6 +3247,7 @@
     window.removeEventListener("dragend", onWindowDropOrEnd, true);
     window.removeEventListener("blur", onWindowDropOrEnd);
     videoDropZone.hide();
+    colorPicker.closePrompt();
   }
   function safeSendMessage(msg) {
     if (!isExtensionContextValid()) {
@@ -2673,16 +3272,70 @@
   function sendToBackground(msg) {
     void safeSendMessage(msg);
   }
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      (document.body || document.documentElement).appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
   var toastManager = new ToastManager((jobId) => {
     sendToBackground({ type: "CANCEL_JOB", jobId });
   });
   var customModal = new CustomGifModal();
+  var colorPicker = new ColorPickerManager(
+    (hex, rgb) => {
+      void copyTextToClipboard(hex);
+      sendToBackground({ type: "COLOR_PICKED", hex, rgb });
+      toastManager.update({
+        jobId: `color_${Date.now().toString(36)}`,
+        category: "color",
+        accentColor: hex,
+        phase: "done",
+        percent: 100,
+        label: `Copied ${hex}`,
+        detail: rgb || "Copied hex color to clipboard"
+      });
+    },
+    (message) => {
+      toastManager.update({
+        jobId: `color_err_${Date.now().toString(36)}`,
+        category: "color",
+        phase: "error",
+        percent: 0,
+        label: "Color picker unavailable",
+        error: message
+      });
+    }
+  );
   var imageDock = new ImageDockManager(
     (shelfToken) => {
       sendToBackground({ type: "DOWNLOAD_SHELF_PNG", shelfToken });
     },
     (shelfToken) => {
       sendToBackground({ type: "DISMISS_IMAGE_SHELF", shelfToken });
+    },
+    (shelfToken) => {
+      sendToBackground({ type: "SELECT_SHELF_ITEM", shelfToken });
+    },
+    () => {
+      sendToBackground({ type: "CLEAR_ALL_IMAGE_SHELF" });
     }
   );
   async function streamDroppedVideoFile(file) {
@@ -2731,17 +3384,46 @@
       }
     }
   }
+  async function handleDroppedImageFile(file, mode) {
+    if (!isExtensionContextValid()) {
+      teardownOrphanedScript();
+      return;
+    }
+    try {
+      const base64Data = await blobToBase642(file);
+      sendToBackground({
+        type: "DROP_IMAGE_BASE64",
+        mode,
+        mimeType: file.type || "image/png",
+        base64Data,
+        filename: file.name || "dropped_image.png"
+      });
+    } catch {
+      toastManager.update({
+        jobId: `drop_img_err_${Date.now().toString(36)}`,
+        category: "image",
+        phase: "error",
+        percent: 0,
+        label: "Could not read image",
+        error: `Failed to read ${file.name || "dropped image"}.`
+      });
+    }
+  }
   var videoDropZone = new VideoDropZoneManager(
     (file) => {
       void streamDroppedVideoFile(file);
     },
+    (file, mode) => {
+      void handleDroppedImageFile(file, mode);
+    },
     (filename) => {
       toastManager.update({
         jobId: `drop_err_${Date.now().toString(36)}`,
+        category: "media",
         phase: "error",
         percent: 0,
         label: "Unsupported file dropped",
-        error: `${filename} is not a supported video (mp4, mov, webm, mkv).`
+        error: `${filename} is not a supported video or image.`
       });
     }
   );
@@ -2751,13 +3433,15 @@
   }
   function onWindowDragEnter(event) {
     if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
-    if (!isDraggingVideoFile(event, internalDragActive)) return;
-    videoDropZone.show();
+    const kind = detectDraggedMediaKind(event, internalDragActive);
+    if (!kind) return;
+    videoDropZone.show(kind);
   }
   function onWindowDragOver(event) {
     if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
-    if (isDraggingVideoFile(event, internalDragActive)) {
-      videoDropZone.show();
+    const kind = detectDraggedMediaKind(event, internalDragActive);
+    if (kind) {
+      videoDropZone.show(kind);
     }
   }
   function onWindowDragLeave(event) {
@@ -2890,7 +3574,7 @@
         const idx = str.indexOf(",");
         resolve(idx >= 0 ? str.slice(idx + 1) : str);
       };
-      reader.onerror = () => reject(new Error("Failed to read image"));
+      reader.onerror = () => reject(new Error("Failed to read file"));
       reader.readAsDataURL(blob);
     });
   }
@@ -2966,18 +3650,35 @@
     void safeSendMessage({
       type: "GET_ACTIVE_IMAGE_SHELF"
     }).then((res) => {
-      if (!res) return;
-      if (res.payload) {
-        imageDock.show(res.payload, false);
+      if (!res?.state) return;
+      if (res.state.items.length > 0) {
+        imageDock.show(res.state, false);
       } else {
         imageDock.hideFromRemote();
+      }
+    });
+  }
+  function syncDropZoneConfig() {
+    if (tornDown) return;
+    void safeSendMessage({
+      type: "GET_DROP_ZONE_CONFIG"
+    }).then((res) => {
+      if (!res) return;
+      if (typeof res.enabled === "boolean") {
+        dropZoneEnabled = res.enabled;
+        if (!dropZoneEnabled) {
+          videoDropZone.hide();
+        }
+      }
+      if (typeof res.imageCompressCapMb === "number") {
+        videoDropZone.setImageCompressCapMb(res.imageCompressCapMb);
       }
     });
   }
   function onVisibilityChange() {
     if (document.visibilityState === "visible") {
       syncActiveShelf();
-      syncDropZoneSetting();
+      syncDropZoneConfig();
     }
   }
   document.addEventListener("mousedown", onDocumentMouseDown, true);
@@ -3006,6 +3707,18 @@
             sendResponse(meta);
             return false;
           }
+          case "CAPTURE_VIDEO_FRAME_IN_PAGE": {
+            void captureVideoFrameInPage(
+              lastRightClickedVideo,
+              rawMessage.fallbackSrcUrl
+            ).then((res) => {
+              try {
+                sendResponse(res);
+              } catch {
+              }
+            });
+            return true;
+          }
           case "OPEN_CUSTOM_GIF_MODAL": {
             const modalToken = rawMessage.modalToken;
             customModal.open(rawMessage.metadata, rawMessage.settings, (options) => {
@@ -3024,12 +3737,33 @@
           }
           case "SHOW_IMAGE_SHELF": {
             disarmNativeImageCopyCheck();
-            imageDock.show(rawMessage.payload, rawMessage.writeToClipboard);
+            imageDock.show(rawMessage.state, rawMessage.writeToClipboard);
             sendResponse({ ok: true });
             return false;
           }
           case "HIDE_IMAGE_SHELF": {
             imageDock.hideFromRemote(rawMessage.shelfToken);
+            sendResponse({ ok: true });
+            return false;
+          }
+          case "COPY_TEXT_TO_CLIPBOARD": {
+            void copyTextToClipboard(rawMessage.text).then((ok) => {
+              toastManager.update({
+                jobId: `copy_${Date.now().toString(36)}`,
+                category: rawMessage.category ?? "link",
+                accentColor: rawMessage.accentColor,
+                phase: ok ? "done" : "error",
+                percent: ok ? 100 : 0,
+                label: ok ? rawMessage.label : "Could not copy to clipboard",
+                detail: ok ? rawMessage.detail : void 0,
+                error: ok ? void 0 : "Clipboard write was blocked on this page."
+              });
+            });
+            sendResponse({ ok: true });
+            return false;
+          }
+          case "OPEN_EYE_DROPPER": {
+            void colorPicker.start();
             sendResponse({ ok: true });
             return false;
           }
@@ -3057,22 +3791,9 @@
       }
     );
   }
-  function syncDropZoneSetting() {
-    if (tornDown) return;
-    void safeSendMessage({
-      type: "GET_DROP_ZONE_ENABLED"
-    }).then((res) => {
-      if (res && typeof res.enabled === "boolean") {
-        dropZoneEnabled = res.enabled;
-        if (!dropZoneEnabled) {
-          videoDropZone.hide();
-        }
-      }
-    });
-  }
   if (window === window.top) {
     syncActiveShelf();
-    syncDropZoneSetting();
+    syncDropZoneConfig();
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("dragstart", onWindowDragStart, true);
     window.addEventListener("dragenter", onWindowDragEnter, true);

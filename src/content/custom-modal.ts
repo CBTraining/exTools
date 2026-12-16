@@ -1,8 +1,13 @@
-import { estimateGifBytes, scaleDimensions } from '../offscreen/size-planner.js';
+import {
+  computeEffectiveGifDuration,
+  estimateGifBytes,
+  scaleDimensions,
+} from '../offscreen/size-planner.js';
 import { formatBytes } from '../shared/storage.js';
 import type {
   ExtensionSettings,
   GifConversionOptions,
+  GifPlaybackMode,
   VideoTargetMetadata,
 } from '../shared/types.js';
 import { SYSTEM_FONT_FAMILY } from '../shared/theme.js';
@@ -501,6 +506,8 @@ export class CustomGifModal {
     const state = {
       startSec: 0,
       endSec: Number(defaultEnd.toFixed(1)),
+      speed: 1 as number,
+      playbackMode: 'normal' as GifPlaybackMode,
       fps: settings.gifDefaults.fps,
       maxWidth: settings.gifDefaults.maxWidth,
       maxColors: settings.gifDefaults.maxColors,
@@ -536,7 +543,7 @@ export class CustomGifModal {
     h2.textContent = 'Save as gif (custom)';
     const subtitle = document.createElement('div');
     subtitle.className = 'subtitle';
-    subtitle.textContent = 'Trim, tune quality, or enforce a strict file-size cap';
+    subtitle.textContent = 'Trim, adjust speed or loop mode, and set a file-size cap';
     headingWrap.appendChild(h2);
     headingWrap.appendChild(subtitle);
 
@@ -622,19 +629,27 @@ export class CustomGifModal {
 
     const refreshEstimate = () => {
       const clipDur = Math.max(0.1, state.endSec - state.startSec);
+      const effectiveDur = computeEffectiveGifDuration(
+        clipDur,
+        state.speed,
+        state.playbackMode
+      );
       const targetW =
         state.maxWidth > 0 ? state.maxWidth : Math.min(metadata.width, 1280);
       const dims = scaleDimensions(metadata.width, metadata.height, targetW);
       const rawEst = estimateGifBytes(
         dims.width,
         dims.height,
-        clipDur,
+        effectiveDur,
         state.fps,
         state.maxColors
       );
       const capBytes = getEffectiveCapBytes();
 
-      estimateLabel.textContent = `Clip ${clipDur.toFixed(1)}s · ${dims.width}×${dims.height} · ${state.fps} fps`;
+      const modeSuffix =
+        state.playbackMode !== 'normal' ? ` · ${state.playbackMode}` : '';
+      const speedSuffix = state.speed !== 1 ? ` · ${state.speed}×` : '';
+      estimateLabel.textContent = `${effectiveDur.toFixed(1)}s · ${dims.width}×${dims.height} · ${state.fps} fps${speedSuffix}${modeSuffix}`;
       if (capBytes && rawEst > capBytes) {
         estimateVal.className = 'estimate-value capped';
         estimateVal.textContent = `Auto-fit < ${formatBytes(capBytes)}`;
@@ -759,6 +774,33 @@ export class CustomGifModal {
       modal.appendChild(sec);
       return sec;
     }
+
+    addChipGroup(
+      'Speed',
+      [
+        { label: '0.5×', value: 0.5 },
+        { label: '1×', value: 1 },
+        { label: '1.5×', value: 1.5 },
+        { label: '2×', value: 2 },
+      ],
+      state.speed,
+      (v) => {
+        state.speed = v;
+      }
+    );
+
+    addChipGroup(
+      'Playback',
+      [
+        { label: 'Normal', value: 'normal' as GifPlaybackMode },
+        { label: 'Reverse', value: 'reverse' as GifPlaybackMode },
+        { label: 'Boomerang', value: 'boomerang' as GifPlaybackMode },
+      ],
+      state.playbackMode,
+      (v) => {
+        state.playbackMode = v;
+      }
+    );
 
     addChipGroup(
       'Frame rate',
@@ -893,6 +935,8 @@ export class CustomGifModal {
         dither: state.dither,
         startTimeSec: Math.max(0, state.startSec),
         endTimeSec: Math.max(state.startSec + 0.2, state.endSec),
+        speed: state.speed,
+        playbackMode: state.playbackMode,
         maxBytes: getEffectiveCapBytes(),
         filename: state.filename.endsWith('.gif')
           ? state.filename

@@ -1,4 +1,4 @@
-import type { GifConversionOptions } from '../shared/types.js';
+import type { GifConversionOptions, GifPlaybackMode } from '../shared/types.js';
 
 export interface EncodePlan {
   width: number;
@@ -13,6 +13,70 @@ const MIN_WIDTH = 96;
 const MIN_HEIGHT = 54;
 const MIN_FPS = 5;
 const MAX_DEFAULT_ORIGINAL_WIDTH = 3840;
+
+/**
+ * Computes effective GIF output duration in seconds given source clip duration,
+ * playback speed multiplier, and playback direction (boomerang doubles playback span).
+ */
+export function computeEffectiveGifDuration(
+  clipDurationSec: number,
+  speed = 1,
+  playbackMode: GifPlaybackMode = 'normal'
+): number {
+  const safeClip = Math.max(0.1, clipDurationSec);
+  const safeSpeed = Math.max(0.25, Math.min(4, Number.isFinite(speed) ? speed : 1));
+  const scaled = Math.max(0.1, safeClip / safeSpeed);
+  return playbackMode === 'boomerang' ? scaled * 2 : scaled;
+}
+
+/**
+ * Builds the exact ordered sequence of source timestamps (seconds) to sample.
+ * Keeps memory usage O(1) for normal, reverse, and seamless boomerang loops.
+ */
+export function buildFrameTimestamps(
+  startSec: number,
+  clipDurationSec: number,
+  frameCount: number,
+  playbackMode: GifPlaybackMode = 'normal'
+): number[] {
+  const total = Math.max(1, Math.round(frameCount));
+  const dur = Math.max(0.05, clipDurationSec);
+
+  if (total === 1) {
+    return [startSec];
+  }
+
+  if (playbackMode === 'reverse') {
+    const out: number[] = [];
+    const denom = Math.max(1, total - 1);
+    for (let i = 0; i < total; i++) {
+      out.push(startSec + ((total - 1 - i) / denom) * dur);
+    }
+    return out;
+  }
+
+  if (playbackMode === 'boomerang') {
+    // Forward 0..N-1, then backward N-2..1 so looping never duplicates turnaround frames
+    const forwardCount = Math.max(2, Math.ceil((total + 2) / 2));
+    const denom = Math.max(1, forwardCount - 1);
+    const out: number[] = [];
+    for (let i = 0; i < forwardCount; i++) {
+      out.push(startSec + (i / denom) * dur);
+    }
+    for (let i = forwardCount - 2; i >= 1; i--) {
+      out.push(startSec + (i / denom) * dur);
+    }
+    return out;
+  }
+
+  // Normal forward playback
+  const out: number[] = [];
+  const step = dur / total;
+  for (let i = 0; i < total; i++) {
+    out.push(startSec + i * step);
+  }
+  return out;
+}
 
 /**
  * Empirical average bytes per pixel per frame for LZW-compressed video GIFs.
@@ -67,7 +131,11 @@ export function computeInitialPlan(
   durationSec: number,
   options: GifConversionOptions
 ): EncodePlan {
-  const safeDuration = Math.max(0.1, durationSec);
+  const safeDuration = computeEffectiveGifDuration(
+    durationSec,
+    options.speed ?? 1,
+    options.playbackMode ?? 'normal'
+  );
   const requestedMaxWidth =
     options.maxWidth > 0
       ? Math.min(srcWidth, options.maxWidth)

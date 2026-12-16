@@ -261,6 +261,271 @@ export async function fetchImageBlob(
   return new Blob(chunks, { type: mime });
 }
 
+export interface ConvertedImageResult extends ConvertedPngResult {
+  mimeType: string;
+  ext: 'png' | 'jpg' | 'webp';
+  originalBytes?: number;
+}
+
+function encodeCanvasBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality?: number
+): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (out) => {
+        if (out) resolve(out);
+        else reject(new Error(`Failed to encode ${mimeType}`));
+      },
+      mimeType,
+      quality
+    );
+  });
+}
+
+function canvasHasTransparency(canvas: HTMLCanvasElement): boolean {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return false;
+  const { width, height } = canvas;
+  try {
+    const data = ctx.getImageData(0, 0, width, height).data;
+    // Fast strided scan across up to ~32k pixels
+    const totalPixels = width * height;
+    const pixelStep = Math.max(1, Math.floor(totalPixels / 32768));
+    for (let p = 0; p < totalPixels; p += pixelStep) {
+      if (data[p * 4 + 3] < 252) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function drawScaledCanvas(
+  source: HTMLCanvasElement,
+  targetW: number,
+  targetH: number,
+  matteWhite: boolean
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(targetW));
+  out.height = Math.max(1, Math.round(targetH));
+  const ctx = out.getContext('2d');
+  if (!ctx) throw new Error('2d canvas unavailable');
+  if (matteWhite) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, out.width, out.height);
+  return out;
+}
+
+/**
+ * Converts any browser-supported image Blob into PNG or high-quality JPG.
+ */
+export async function convertImageBlobToFormat(
+  blob: Blob,
+  format: 'png' | 'jpg' = 'png',
+  jpgQuality = 0.92
+): Promise<ConvertedImageResult> {
+  if (format === 'png') {
+    const png = await convertImageBlobToPng(blob);
+    return { ...png, mimeType: 'image/png', ext: 'png', originalBytes: blob.size };
+  }
+
+  if (blob.size === 0) {
+    throw new Error('Image data was empty');
+  }
+  if (blob.size > MAX_FETCH_IMAGE_BYTES) {
+    throw new Error(
+      `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+    );
+  }
+
+  const { canvas, width, height } = await decodeToCanvas(blob);
+  const matted = drawScaledCanvas(canvas, width, height, true);
+  canvas.width = 0;
+  canvas.height = 0;
+
+  try {
+    const jpgBlob = await encodeCanvasBlob(matted, 'image/jpeg', jpgQuality);
+    const jpgBytes = new Uint8Array(await jpgBlob.arrayBuffer());
+    return {
+      pngBase64: bytesToBase64(jpgBytes),
+      mimeType: 'image/jpeg',
+      ext: 'jpg',
+      width,
+      height,
+      bytes: jpgBytes.byteLength,
+      originalBytes: blob.size,
+      fingerprint: computeFastFingerprint(jpgBytes),
+    };
+  } finally {
+    matted.width = 0;
+    matted.height = 0;
+  }
+}
+
+/**
+ * Adaptively compresses an image locally so it is strictly <= maxBytes.
+ * Preserves transparency via WebP when alpha pixels exist; otherwise uses high-efficiency JPEG.
+ */
+export async function compressImageUnderCap(
+  blob: Blob,
+  maxBytes: number
+): Promise<ConvertedImageResult> {
+  if (blob.size === 0) {
+    throw new Error('Image data was empty');
+  }
+  if (blob.size > MAX_FETCH_IMAGE_BYTES) {
+    throw new Error(
+      `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+    );
+  }
+
+  const budget = Math.max(16 * 1024, Math.min(MAX_FETCH_IMAGE_BYTES, Math.round(maxBytes)));
+  const { canvas: srcCanvas, width: origW, height: origH } = await decodeToCanvas(blob);
+
+  try {
+    const hasAlpha = canvasHasTransparency(srcCanvas);
+    const targetMime = hasAlpha ? 'image/webp' : 'image/jpeg';
+    const targetExt: 'webp' | 'jpg' = hasAlpha ? 'webp' : 'jpg';
+    const scaleSteps = [1, 0.85, 0.7, 0.55, 0.42, 0.3];
+    const qualitySteps = [0.9, 0.82, 0.72, 0.6, 0.48, 0.36];
+
+    let bestBytes: Uint8Array | null = null;
+    let bestW = origW;
+    let bestH = origH;
+
+    for (const scale of scaleSteps) {
+      const w = Math.max(64, Math.round(origW * scale));
+      const h = Math.max(64, Math.round(origH * scale));
+      const work = drawScaledCanvas(srcCanvas, w, h, !hasAlpha);
+
+      try {
+        for (const q of qualitySteps) {
+          const encoded = await encodeCanvasBlob(work, targetMime, q);
+          const bytes = new Uint8Array(await encoded.arrayBuffer());
+          bestBytes = bytes;
+          bestW = w;
+          bestH = h;
+          if (bytes.byteLength <= budget) {
+            return {
+              pngBase64: bytesToBase64(bytes),
+              mimeType: targetMime,
+              ext: targetExt,
+              width: w,
+              height: h,
+              bytes: bytes.byteLength,
+              originalBytes: blob.size,
+              fingerprint: computeFastFingerprint(bytes),
+            };
+          }
+        }
+      } finally {
+        work.width = 0;
+        work.height = 0;
+      }
+    }
+
+    if (!bestBytes) {
+      throw new Error('Failed to compress image');
+    }
+
+    return {
+      pngBase64: bytesToBase64(bestBytes),
+      mimeType: targetMime,
+      ext: targetExt,
+      width: bestW,
+      height: bestH,
+      bytes: bestBytes.byteLength,
+      originalBytes: blob.size,
+      fingerprint: computeFastFingerprint(bestBytes),
+    };
+  } finally {
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
+  }
+}
+
+/**
+ * Captures a single lossless PNG frame from a video Blob at the specified timestamp.
+ */
+export async function captureVideoFrameBlobToPng(
+  videoBlob: Blob,
+  timeSec: number
+): Promise<ConvertedPngResult> {
+  const objectUrl = URL.createObjectURL(videoBlob);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.crossOrigin = 'anonymous';
+  video.src = objectUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('Timed out loading video frame')), 15000);
+      const done = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.addEventListener('loadeddata', done, { once: true });
+      video.addEventListener(
+        'error',
+        () => {
+          window.clearTimeout(timer);
+          reject(new Error('Could not decode video frame'));
+        },
+        { once: true }
+      );
+    });
+
+    const safeDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const clampedTime = safeDur > 0 ? Math.max(0, Math.min(Math.max(0, safeDur - 0.02), timeSec)) : 0;
+    if (Math.abs(video.currentTime - clampedTime) > 0.02) {
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        video.addEventListener('seeked', done, { once: true });
+        window.setTimeout(done, 4000);
+        video.currentTime = clampedTime;
+      });
+    }
+
+    const rawW = video.videoWidth || 640;
+    const rawH = video.videoHeight || 360;
+    const { width, height } = clampImageDimensions(rawW, rawH);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2d canvas unavailable');
+    ctx.drawImage(video, 0, 0, width, height);
+
+    const pngBlob = await encodeCanvasBlob(canvas, 'image/png');
+    canvas.width = 0;
+    canvas.height = 0;
+
+    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+    return {
+      pngBase64: bytesToBase64(pngBytes),
+      width,
+      height,
+      bytes: pngBytes.byteLength,
+      fingerprint: computeFastFingerprint(pngBytes),
+    };
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 /**
  * Reads an image from the system clipboard inside the MV3 offscreen document
  * using `execCommand('paste')` (authorized by `clipboardRead` + `Reason.CLIPBOARD`,

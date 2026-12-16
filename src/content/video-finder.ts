@@ -3,7 +3,8 @@ import {
   isSameOriginUrl,
   MAX_INPAGE_BASE64_CHARS,
 } from '../shared/security.js';
-import { deriveGifFilename } from '../shared/storage.js';
+import { deriveGifFilename, derivePngFilename } from '../shared/storage.js';
+import type { InPageFrameCaptureResponse } from '../shared/messages.js';
 import type { GifConversionOptions, VideoTargetMetadata } from '../shared/types.js';
 
 export interface VideoCandidateResult {
@@ -147,6 +148,91 @@ export function extractVideoMetadata(
     suggestedFilename: deriveGifFilename(srcUrl, pageUrl),
     previewDataUrl: capturePreviewThumbnail(video),
   };
+}
+
+/**
+ * Grabs the exact current frame of a <video> element as a lossless PNG base64 string.
+ * If the video is cross-origin tainted, returns `tainted: true` with `srcUrl` & `currentTime`
+ * so the background worker can extract the frame safely in the offscreen document.
+ */
+export async function captureVideoFrameInPage(
+  video: HTMLVideoElement | null,
+  fallbackSrcUrl?: string
+): Promise<InPageFrameCaptureResponse> {
+  const srcUrl = resolveVideoSrcUrl(video, fallbackSrcUrl);
+  const pageUrl = window.location.href;
+  const currentTime =
+    video && Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
+  const suggestedFilename = derivePngFilename(srcUrl, pageUrl).replace(
+    /\.png$/i,
+    `_frame_${Math.round(currentTime * 10)}ds.png`
+  );
+
+  if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+    return {
+      ok: false,
+      srcUrl,
+      currentTime,
+      suggestedFilename,
+      tainted: Boolean(srcUrl),
+      error: 'Video frame is not ready yet.',
+    };
+  }
+
+  try {
+    const maxDim = 4096;
+    const rawW = video.videoWidth;
+    const rawH = video.videoHeight;
+    const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+    const width = Math.max(1, Math.round(rawW * scale));
+    const height = Math.max(1, Math.round(rawH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { ok: false, srcUrl, currentTime, suggestedFilename, error: 'Canvas unavailable' };
+    }
+    ctx.drawImage(video, 0, 0, width, height);
+
+    const pngBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((out) => resolve(out), 'image/png')
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+
+    if (!pngBlob) {
+      return {
+        ok: false,
+        srcUrl,
+        currentTime,
+        suggestedFilename,
+        tainted: true,
+        error: 'Could not read frame pixels.',
+      };
+    }
+
+    const pngBase64 = await blobToBase64(pngBlob);
+    return {
+      ok: true,
+      pngBase64,
+      width,
+      height,
+      srcUrl,
+      currentTime,
+      suggestedFilename,
+    };
+  } catch {
+    return {
+      ok: false,
+      srcUrl,
+      currentTime,
+      suggestedFilename,
+      tainted: true,
+      error: 'Video canvas is cross-origin protected.',
+    };
+  }
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

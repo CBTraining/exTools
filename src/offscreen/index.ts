@@ -11,7 +11,9 @@ import { formatBytes } from '../shared/storage.js';
 import type { GifConversionOptions, JobProgressUpdate } from '../shared/types.js';
 import { JobCancelledError } from './gif-encoder.js';
 import {
-  convertImageBlobToPng,
+  captureVideoFrameBlobToPng,
+  compressImageUnderCap,
+  convertImageBlobToFormat,
   fetchImageBlob,
   readClipboardImageAsPng,
 } from './image-converter.js';
@@ -317,11 +319,11 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'OFFSCREEN_CONVERT_IMAGE_URL': {
-        const { requestId, imageUrl, includeCredentials } = rawMessage;
+        const { requestId, imageUrl, includeCredentials, format } = rawMessage;
         void (async () => {
           try {
             const blob = await fetchImageBlob(imageUrl, Boolean(includeCredentials));
-            const res = await convertImageBlobToPng(blob);
+            const res = await convertImageBlobToFormat(blob, format ?? 'png');
             sendToBackground({
               type: 'OFFSCREEN_IMAGE_RESULT',
               requestId,
@@ -341,11 +343,11 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'OFFSCREEN_CONVERT_IMAGE_BASE64': {
-        const { requestId, mimeType, base64Data } = rawMessage;
+        const { requestId, mimeType, base64Data, format } = rawMessage;
         void (async () => {
           try {
             const blob = base64ToBlob(base64Data, mimeType, 'image/png');
-            const res = await convertImageBlobToPng(blob);
+            const res = await convertImageBlobToFormat(blob, format ?? 'png');
             sendToBackground({
               type: 'OFFSCREEN_IMAGE_RESULT',
               requestId,
@@ -359,6 +361,58 @@ chrome.runtime.onMessage.addListener(
               ok: false,
               error: err instanceof Error ? err.message : 'Image conversion failed',
             });
+          }
+        })();
+        return false;
+      }
+
+      case 'OFFSCREEN_COMPRESS_IMAGE_BASE64': {
+        const { requestId, mimeType, base64Data, maxBytes } = rawMessage;
+        void (async () => {
+          try {
+            const blob = base64ToBlob(base64Data, mimeType, 'image/png');
+            const res = await compressImageUnderCap(blob, maxBytes);
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: true,
+              ...res,
+            });
+          } catch (err) {
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : 'Image compression failed',
+            });
+          }
+        })();
+        return false;
+      }
+
+      case 'OFFSCREEN_CAPTURE_VIDEO_FRAME': {
+        const { requestId, videoUrl, includeCredentials, timeSec } = rawMessage;
+        void (async () => {
+          try {
+            const videoBlob = await fetchVideoBlob(requestId, videoUrl, Boolean(includeCredentials));
+            const res = await captureVideoFrameBlobToPng(videoBlob, Number(timeSec) || 0);
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: true,
+              ...res,
+              mimeType: 'image/png',
+              ext: 'png',
+            });
+          } catch (err) {
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : 'Video frame capture failed',
+            });
+          } finally {
+            activeFetchControllers.delete(requestId);
           }
         })();
         return false;
@@ -398,13 +452,17 @@ chrome.runtime.onMessage.addListener(
 
       case 'OFFSCREEN_CREATE_PNG_BLOB_URL': {
         try {
-          const blob = base64ToBlob(rawMessage.pngBase64, 'image/png', 'image/png');
+          const mime =
+            rawMessage.mimeType && rawMessage.mimeType.startsWith('image/')
+              ? rawMessage.mimeType
+              : 'image/png';
+          const blob = base64ToBlob(rawMessage.pngBase64, mime, 'image/png');
           const url = URL.createObjectURL(blob);
           sendResponse({ ok: true, url });
         } catch (err) {
           sendResponse({
             ok: false,
-            error: err instanceof Error ? err.message : 'Failed to build png blob url',
+            error: err instanceof Error ? err.message : 'Failed to build image blob url',
           });
         }
         return false;

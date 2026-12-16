@@ -1130,6 +1130,213 @@ async function fetchImageBlob(imageUrl, includeCredentials) {
   const mime = contentType && contentType.toLowerCase().startsWith("image/") ? contentType.split(";")[0].trim() : "image/png";
   return new Blob(chunks, { type: mime });
 }
+function encodeCanvasBlob(canvas, mimeType, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (out) => {
+        if (out) resolve(out);
+        else reject(new Error(`Failed to encode ${mimeType}`));
+      },
+      mimeType,
+      quality
+    );
+  });
+}
+function canvasHasTransparency(canvas) {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  const { width, height } = canvas;
+  try {
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const totalPixels = width * height;
+    const pixelStep = Math.max(1, Math.floor(totalPixels / 32768));
+    for (let p = 0; p < totalPixels; p += pixelStep) {
+      if (data[p * 4 + 3] < 252) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+function drawScaledCanvas(source, targetW, targetH, matteWhite) {
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(targetW));
+  out.height = Math.max(1, Math.round(targetH));
+  const ctx = out.getContext("2d");
+  if (!ctx) throw new Error("2d canvas unavailable");
+  if (matteWhite) {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, out.width, out.height);
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(source, 0, 0, out.width, out.height);
+  return out;
+}
+async function convertImageBlobToFormat(blob, format = "png", jpgQuality = 0.92) {
+  if (format === "png") {
+    const png = await convertImageBlobToPng(blob);
+    return { ...png, mimeType: "image/png", ext: "png", originalBytes: blob.size };
+  }
+  if (blob.size === 0) {
+    throw new Error("Image data was empty");
+  }
+  if (blob.size > MAX_FETCH_IMAGE_BYTES) {
+    throw new Error(
+      `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+    );
+  }
+  const { canvas, width, height } = await decodeToCanvas(blob);
+  const matted = drawScaledCanvas(canvas, width, height, true);
+  canvas.width = 0;
+  canvas.height = 0;
+  try {
+    const jpgBlob = await encodeCanvasBlob(matted, "image/jpeg", jpgQuality);
+    const jpgBytes = new Uint8Array(await jpgBlob.arrayBuffer());
+    return {
+      pngBase64: bytesToBase64(jpgBytes),
+      mimeType: "image/jpeg",
+      ext: "jpg",
+      width,
+      height,
+      bytes: jpgBytes.byteLength,
+      originalBytes: blob.size,
+      fingerprint: computeFastFingerprint(jpgBytes)
+    };
+  } finally {
+    matted.width = 0;
+    matted.height = 0;
+  }
+}
+async function compressImageUnderCap(blob, maxBytes) {
+  if (blob.size === 0) {
+    throw new Error("Image data was empty");
+  }
+  if (blob.size > MAX_FETCH_IMAGE_BYTES) {
+    throw new Error(
+      `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+    );
+  }
+  const budget = Math.max(16 * 1024, Math.min(MAX_FETCH_IMAGE_BYTES, Math.round(maxBytes)));
+  const { canvas: srcCanvas, width: origW, height: origH } = await decodeToCanvas(blob);
+  try {
+    const hasAlpha = canvasHasTransparency(srcCanvas);
+    const targetMime = hasAlpha ? "image/webp" : "image/jpeg";
+    const targetExt = hasAlpha ? "webp" : "jpg";
+    const scaleSteps = [1, 0.85, 0.7, 0.55, 0.42, 0.3];
+    const qualitySteps = [0.9, 0.82, 0.72, 0.6, 0.48, 0.36];
+    let bestBytes = null;
+    let bestW = origW;
+    let bestH = origH;
+    for (const scale of scaleSteps) {
+      const w = Math.max(64, Math.round(origW * scale));
+      const h = Math.max(64, Math.round(origH * scale));
+      const work = drawScaledCanvas(srcCanvas, w, h, !hasAlpha);
+      try {
+        for (const q of qualitySteps) {
+          const encoded = await encodeCanvasBlob(work, targetMime, q);
+          const bytes = new Uint8Array(await encoded.arrayBuffer());
+          bestBytes = bytes;
+          bestW = w;
+          bestH = h;
+          if (bytes.byteLength <= budget) {
+            return {
+              pngBase64: bytesToBase64(bytes),
+              mimeType: targetMime,
+              ext: targetExt,
+              width: w,
+              height: h,
+              bytes: bytes.byteLength,
+              originalBytes: blob.size,
+              fingerprint: computeFastFingerprint(bytes)
+            };
+          }
+        }
+      } finally {
+        work.width = 0;
+        work.height = 0;
+      }
+    }
+    if (!bestBytes) {
+      throw new Error("Failed to compress image");
+    }
+    return {
+      pngBase64: bytesToBase64(bestBytes),
+      mimeType: targetMime,
+      ext: targetExt,
+      width: bestW,
+      height: bestH,
+      bytes: bestBytes.byteLength,
+      originalBytes: blob.size,
+      fingerprint: computeFastFingerprint(bestBytes)
+    };
+  } finally {
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
+  }
+}
+async function captureVideoFrameBlobToPng(videoBlob, timeSec) {
+  const objectUrl = URL.createObjectURL(videoBlob);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.crossOrigin = "anonymous";
+  video.src = objectUrl;
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("Timed out loading video frame")), 15e3);
+      const done = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.addEventListener("loadeddata", done, { once: true });
+      video.addEventListener(
+        "error",
+        () => {
+          window.clearTimeout(timer);
+          reject(new Error("Could not decode video frame"));
+        },
+        { once: true }
+      );
+    });
+    const safeDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const clampedTime = safeDur > 0 ? Math.max(0, Math.min(Math.max(0, safeDur - 0.02), timeSec)) : 0;
+    if (Math.abs(video.currentTime - clampedTime) > 0.02) {
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        video.addEventListener("seeked", done, { once: true });
+        window.setTimeout(done, 4e3);
+        video.currentTime = clampedTime;
+      });
+    }
+    const rawW = video.videoWidth || 640;
+    const rawH = video.videoHeight || 360;
+    const { width, height } = clampImageDimensions(rawW, rawH);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2d canvas unavailable");
+    ctx.drawImage(video, 0, 0, width, height);
+    const pngBlob = await encodeCanvasBlob(canvas, "image/png");
+    canvas.width = 0;
+    canvas.height = 0;
+    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+    return {
+      pngBase64: bytesToBase64(pngBytes),
+      width,
+      height,
+      bytes: pngBytes.byteLength,
+      fingerprint: computeFastFingerprint(pngBytes)
+    };
+  } finally {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 async function readClipboardImageAsPng() {
   const pasteTarget = document.createElement("div");
   pasteTarget.contentEditable = "true";
@@ -1508,6 +1715,45 @@ var MIN_WIDTH = 96;
 var MIN_HEIGHT = 54;
 var MIN_FPS = 5;
 var MAX_DEFAULT_ORIGINAL_WIDTH = 3840;
+function computeEffectiveGifDuration(clipDurationSec, speed = 1, playbackMode = "normal") {
+  const safeClip = Math.max(0.1, clipDurationSec);
+  const safeSpeed = Math.max(0.25, Math.min(4, Number.isFinite(speed) ? speed : 1));
+  const scaled = Math.max(0.1, safeClip / safeSpeed);
+  return playbackMode === "boomerang" ? scaled * 2 : scaled;
+}
+function buildFrameTimestamps(startSec, clipDurationSec, frameCount, playbackMode = "normal") {
+  const total = Math.max(1, Math.round(frameCount));
+  const dur = Math.max(0.05, clipDurationSec);
+  if (total === 1) {
+    return [startSec];
+  }
+  if (playbackMode === "reverse") {
+    const out2 = [];
+    const denom = Math.max(1, total - 1);
+    for (let i = 0; i < total; i++) {
+      out2.push(startSec + (total - 1 - i) / denom * dur);
+    }
+    return out2;
+  }
+  if (playbackMode === "boomerang") {
+    const forwardCount = Math.max(2, Math.ceil((total + 2) / 2));
+    const denom = Math.max(1, forwardCount - 1);
+    const out2 = [];
+    for (let i = 0; i < forwardCount; i++) {
+      out2.push(startSec + i / denom * dur);
+    }
+    for (let i = forwardCount - 2; i >= 1; i--) {
+      out2.push(startSec + i / denom * dur);
+    }
+    return out2;
+  }
+  const out = [];
+  const step = dur / total;
+  for (let i = 0; i < total; i++) {
+    out.push(startSec + i * step);
+  }
+  return out;
+}
 function estimatedBytesPerPixel(maxColors) {
   if (maxColors <= 32) return 0.2;
   if (maxColors <= 64) return 0.28;
@@ -1532,7 +1778,11 @@ function scaleDimensions(srcWidth, srcHeight, targetWidth) {
   return { width, height };
 }
 function computeInitialPlan(srcWidth, srcHeight, durationSec, options) {
-  const safeDuration = Math.max(0.1, durationSec);
+  const safeDuration = computeEffectiveGifDuration(
+    durationSec,
+    options.speed ?? 1,
+    options.playbackMode ?? "normal"
+  );
   const requestedMaxWidth = options.maxWidth > 0 ? Math.min(srcWidth, options.maxWidth) : Math.min(srcWidth, MAX_DEFAULT_ORIGINAL_WIDTH);
   let { width, height } = scaleDimensions(srcWidth, srcHeight, requestedMaxWidth);
   let fps = Math.max(MIN_FPS, Math.min(24, Math.round(options.fps)));
@@ -1816,7 +2066,7 @@ async function seekVideo(video, timeSec) {
   video.currentTime = clamped;
   await seekPromise;
 }
-async function runStreamingPass(video, srcWidth, srcHeight, startSec, durationSec, plan, pool, deltaTolerance, isCancelled, onProgress) {
+async function runStreamingPass(video, srcWidth, srcHeight, startSec, durationSec, playbackMode, plan, pool, deltaTolerance, isCancelled, onProgress) {
   const extractor = createOptimalFrameExtractor(
     plan.width,
     plan.height,
@@ -1832,8 +2082,8 @@ async function runStreamingPass(video, srcWidth, srcHeight, startSec, durationSe
   const applyCpuDither = plan.dither && !extractor.capabilities.gpuDithered;
   const gif = (0, import_gifenc3.GIFEncoder)();
   const baseDelayMs = Math.max(20, Math.round(1e3 / Math.max(1, plan.fps)));
-  const total = Math.max(1, plan.frameCount);
-  const step = total > 1 ? durationSec / total : 0;
+  const timestamps = buildFrameTimestamps(startSec, durationSec, plan.frameCount, playbackMode);
+  const total = timestamps.length;
   const maxInFlight = Math.max(2, (pool.workerCount || 1) * 2);
   const inFlight = [];
   let refRgba = null;
@@ -1860,7 +2110,7 @@ async function runStreamingPass(video, srcWidth, srcHeight, startSec, durationSe
   try {
     for (let i = 0; i < total; i++) {
       if (isCancelled()) throw new JobCancelledError();
-      const timestamp = startSec + i * step;
+      const timestamp = timestamps[i];
       await seekVideo(video, timestamp);
       const frameRgba = extractor.extractFrame(video);
       let changedMask = null;
@@ -1921,6 +2171,12 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
     const startSec = Math.max(0, Math.min(totalDuration - 0.1, options.startTimeSec || 0));
     const rawEnd = options.endTimeSec && options.endTimeSec > startSec ? Math.min(totalDuration, options.endTimeSec) : totalDuration;
     const durationSec = Math.max(0.1, rawEnd - startSec);
+    const playbackMode = options.playbackMode ?? "normal";
+    const effectiveDurationSec = computeEffectiveGifDuration(
+      durationSec,
+      options.speed ?? 1,
+      playbackMode
+    );
     let plan = computeInitialPlan(srcWidth, srcHeight, durationSec, options);
     let lastResult = null;
     let pass = 1;
@@ -1941,6 +2197,7 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
         srcHeight,
         startSec,
         durationSec,
+        playbackMode,
         plan,
         pool,
         deltaTolerance,
@@ -1981,7 +2238,7 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
         plan,
         srcWidth,
         srcHeight,
-        durationSec,
+        effectiveDurationSec,
         lastResult.gifBytes.byteLength,
         options.maxBytes,
         pass
@@ -2249,11 +2506,11 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
       case "OFFSCREEN_CONVERT_IMAGE_URL": {
-        const { requestId, imageUrl, includeCredentials } = rawMessage;
+        const { requestId, imageUrl, includeCredentials, format } = rawMessage;
         void (async () => {
           try {
             const blob = await fetchImageBlob(imageUrl, Boolean(includeCredentials));
-            const res = await convertImageBlobToPng(blob);
+            const res = await convertImageBlobToFormat(blob, format ?? "png");
             sendToBackground({
               type: "OFFSCREEN_IMAGE_RESULT",
               requestId,
@@ -2272,11 +2529,11 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
       case "OFFSCREEN_CONVERT_IMAGE_BASE64": {
-        const { requestId, mimeType, base64Data } = rawMessage;
+        const { requestId, mimeType, base64Data, format } = rawMessage;
         void (async () => {
           try {
             const blob = base64ToBlob(base64Data, mimeType, "image/png");
-            const res = await convertImageBlobToPng(blob);
+            const res = await convertImageBlobToFormat(blob, format ?? "png");
             sendToBackground({
               type: "OFFSCREEN_IMAGE_RESULT",
               requestId,
@@ -2290,6 +2547,56 @@ chrome.runtime.onMessage.addListener(
               ok: false,
               error: err instanceof Error ? err.message : "Image conversion failed"
             });
+          }
+        })();
+        return false;
+      }
+      case "OFFSCREEN_COMPRESS_IMAGE_BASE64": {
+        const { requestId, mimeType, base64Data, maxBytes } = rawMessage;
+        void (async () => {
+          try {
+            const blob = base64ToBlob(base64Data, mimeType, "image/png");
+            const res = await compressImageUnderCap(blob, maxBytes);
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: true,
+              ...res
+            });
+          } catch (err) {
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : "Image compression failed"
+            });
+          }
+        })();
+        return false;
+      }
+      case "OFFSCREEN_CAPTURE_VIDEO_FRAME": {
+        const { requestId, videoUrl, includeCredentials, timeSec } = rawMessage;
+        void (async () => {
+          try {
+            const videoBlob = await fetchVideoBlob(requestId, videoUrl, Boolean(includeCredentials));
+            const res = await captureVideoFrameBlobToPng(videoBlob, Number(timeSec) || 0);
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: true,
+              ...res,
+              mimeType: "image/png",
+              ext: "png"
+            });
+          } catch (err) {
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : "Video frame capture failed"
+            });
+          } finally {
+            activeFetchControllers.delete(requestId);
           }
         })();
         return false;
@@ -2327,13 +2634,14 @@ chrome.runtime.onMessage.addListener(
       }
       case "OFFSCREEN_CREATE_PNG_BLOB_URL": {
         try {
-          const blob = base64ToBlob(rawMessage.pngBase64, "image/png", "image/png");
+          const mime = rawMessage.mimeType && rawMessage.mimeType.startsWith("image/") ? rawMessage.mimeType : "image/png";
+          const blob = base64ToBlob(rawMessage.pngBase64, mime, "image/png");
           const url = URL.createObjectURL(blob);
           sendResponse({ ok: true, url });
         } catch (err) {
           sendResponse({
             ok: false,
-            error: err instanceof Error ? err.message : "Failed to build png blob url"
+            error: err instanceof Error ? err.message : "Failed to build image blob url"
           });
         }
         return false;

@@ -1,10 +1,16 @@
 import { GIFEncoder } from 'gifenc';
 import { formatBytes } from '../shared/storage.js';
-import type { GifConversionOptions, JobProgressUpdate } from '../shared/types.js';
+import type {
+  GifConversionOptions,
+  GifPlaybackMode,
+  JobProgressUpdate,
+} from '../shared/types.js';
 import { computeFrameDelta, type QuantizedFrameResult } from './frame-diff.js';
 import { JobCancelledError } from './gif-encoder.js';
 import { createOptimalFrameExtractor } from './gpu-processor.js';
 import {
+  buildFrameTimestamps,
+  computeEffectiveGifDuration,
   computeInitialPlan,
   computeNextPassPlan,
   type EncodePlan,
@@ -111,6 +117,7 @@ async function runStreamingPass(
   srcHeight: number,
   startSec: number,
   durationSec: number,
+  playbackMode: GifPlaybackMode,
   plan: EncodePlan,
   pool: QuantizeWorkerPool,
   deltaTolerance: number,
@@ -143,8 +150,8 @@ async function runStreamingPass(
 
   const gif = GIFEncoder();
   const baseDelayMs = Math.max(20, Math.round(1000 / Math.max(1, plan.fps)));
-  const total = Math.max(1, plan.frameCount);
-  const step = total > 1 ? durationSec / total : 0;
+  const timestamps = buildFrameTimestamps(startSec, durationSec, plan.frameCount, playbackMode);
+  const total = timestamps.length;
 
   // Bounded in-flight window keeps memory usage O(1) even for 300+ frame clips
   const maxInFlight = Math.max(2, (pool.workerCount || 1) * 2);
@@ -178,7 +185,7 @@ async function runStreamingPass(
     for (let i = 0; i < total; i++) {
       if (isCancelled()) throw new JobCancelledError();
 
-      const timestamp = startSec + i * step;
+      const timestamp = timestamps[i];
       await seekVideo(video, timestamp);
 
       const frameRgba = extractor.extractFrame(video);
@@ -269,6 +276,12 @@ export async function convertVideoBlobToGif(
         ? Math.min(totalDuration, options.endTimeSec)
         : totalDuration;
     const durationSec = Math.max(0.1, rawEnd - startSec);
+    const playbackMode: GifPlaybackMode = options.playbackMode ?? 'normal';
+    const effectiveDurationSec = computeEffectiveGifDuration(
+      durationSec,
+      options.speed ?? 1,
+      playbackMode
+    );
 
     let plan = computeInitialPlan(srcWidth, srcHeight, durationSec, options);
     let lastResult: {
@@ -302,6 +315,7 @@ export async function convertVideoBlobToGif(
         srcHeight,
         startSec,
         durationSec,
+        playbackMode,
         plan,
         pool,
         deltaTolerance,
@@ -348,7 +362,7 @@ export async function convertVideoBlobToGif(
         plan,
         srcWidth,
         srcHeight,
-        durationSec,
+        effectiveDurationSec,
         lastResult.gifBytes.byteLength,
         options.maxBytes,
         pass

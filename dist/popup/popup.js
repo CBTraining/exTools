@@ -11,10 +11,13 @@ function formatBytes(bytes) {
 // src/popup/index.ts
 var actionsListEl = document.getElementById("actionsList");
 var recentListEl = document.getElementById("recentList");
+var colorSwatchesEl = document.getElementById("colorSwatches");
+var pickColorBtn = document.getElementById("pickColorBtn");
 var saveStatusEl = document.getElementById("saveStatus");
 var resetBtn = document.getElementById("resetBtn");
 var imageShelfEnabledEl = document.getElementById("imageShelfEnabled");
 var autoDetectNativeCopyEl = document.getElementById("autoDetectNativeCopy");
+var imageCompressCapMbEl = document.getElementById("imageCompressCapMb");
 var sizeCapMbEl = document.getElementById("sizeCapMb");
 var defaultFpsEl = document.getElementById("defaultFps");
 var defaultMaxWidthEl = document.getElementById("defaultMaxWidth");
@@ -26,6 +29,14 @@ var enableVideoDropZoneEl = document.getElementById("enableVideoDropZone");
 var currentSettings = null;
 var statusTimer = null;
 var resetting = false;
+function hexToRgb(hex) {
+  const clean = hex.replace(/^#/, "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return "";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgb(${r}, ${g}, ${b})`;
+}
 function flashStatus(text) {
   saveStatusEl.textContent = text;
   if (statusTimer !== null) window.clearTimeout(statusTimer);
@@ -35,6 +46,33 @@ function flashStatus(text) {
 }
 async function sendBg(msg) {
   return await chrome.runtime.sendMessage(msg);
+}
+function renderColorSwatches(colors) {
+  colorSwatchesEl.textContent = "";
+  if (colors.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-note";
+    empty.textContent = "Sample any pixel on screen to copy its hex code.";
+    colorSwatchesEl.appendChild(empty);
+    return;
+  }
+  for (const item of colors) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "swatch-chip";
+    chip.title = `${item.hex}${item.rgb ? ` \xB7 ${item.rgb}` : ""} (click to copy)`;
+    const dot = document.createElement("span");
+    dot.className = "swatch-dot";
+    dot.style.background = item.hex;
+    const text = document.createElement("span");
+    text.textContent = item.hex;
+    chip.appendChild(dot);
+    chip.appendChild(text);
+    chip.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(item.hex).then(() => flashStatus(`Copied ${item.hex}`)).catch(() => flashStatus("Clipboard unavailable"));
+    });
+    colorSwatchesEl.appendChild(chip);
+  }
 }
 function renderActions(actions, settings) {
   actionsListEl.textContent = "";
@@ -76,6 +114,7 @@ function renderActions(actions, settings) {
 function renderSettingsControls(settings) {
   imageShelfEnabledEl.checked = settings.imageShelf.enabled;
   autoDetectNativeCopyEl.checked = settings.imageShelf.autoDetectNativeCopy;
+  imageCompressCapMbEl.value = String(settings.imageShelf.compressCapMb);
   sizeCapMbEl.value = String(settings.gifDefaults.sizeCapMb);
   defaultFpsEl.value = String(settings.gifDefaults.fps);
   defaultMaxWidthEl.value = String(settings.gifDefaults.maxWidth);
@@ -128,9 +167,41 @@ async function updateSettings(patch) {
   flashStatus("Saved");
 }
 function bindEvents() {
+  pickColorBtn.addEventListener("click", () => {
+    const Ctor = window.EyeDropper;
+    if (typeof Ctor !== "function") {
+      flashStatus("EyeDropper unsupported");
+      return;
+    }
+    void (async () => {
+      try {
+        const res = await new Ctor().open();
+        const hex = res.sRGBHex.trim().toLowerCase();
+        const rgb = hexToRgb(hex);
+        await navigator.clipboard?.writeText(hex).catch(() => {
+        });
+        const saved = await sendBg({
+          type: "COLOR_PICKED",
+          hex,
+          rgb
+        });
+        if (saved?.recentColors) {
+          renderColorSwatches(saved.recentColors);
+        }
+        flashStatus(`Copied ${hex}`);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        flashStatus("Picker cancelled");
+      }
+    })();
+  });
   const syncAllSettings = () => {
     if (!currentSettings || resetting) return;
     const cap = Math.max(1, Math.min(500, Math.round(Number(sizeCapMbEl.value) || 50)));
+    const imgCap = Math.max(
+      1,
+      Math.min(50, Math.round(Number(imageCompressCapMbEl.value) || 10))
+    );
     void updateSettings({
       gifDefaults: {
         ...currentSettings.gifDefaults,
@@ -143,7 +214,8 @@ function bindEvents() {
       },
       imageShelf: {
         enabled: imageShelfEnabledEl.checked,
-        autoDetectNativeCopy: autoDetectNativeCopyEl.checked
+        autoDetectNativeCopy: autoDetectNativeCopyEl.checked,
+        compressCapMb: imgCap
       },
       detectOverlayVideos: detectOverlayVideosEl.checked,
       enableVideoDropZone: enableVideoDropZoneEl.checked
@@ -151,6 +223,7 @@ function bindEvents() {
   };
   imageShelfEnabledEl.addEventListener("change", syncAllSettings);
   autoDetectNativeCopyEl.addEventListener("change", syncAllSettings);
+  imageCompressCapMbEl.addEventListener("change", syncAllSettings);
   sizeCapMbEl.addEventListener("change", syncAllSettings);
   defaultFpsEl.addEventListener("change", syncAllSettings);
   defaultMaxWidthEl.addEventListener("change", syncAllSettings);
@@ -181,6 +254,7 @@ async function init() {
   bindEvents();
   const state = await sendBg({ type: "GET_POPUP_STATE" });
   currentSettings = state.settings;
+  renderColorSwatches(state.recentColors ?? []);
   renderActions(state.actions, state.settings);
   renderSettingsControls(state.settings);
   renderRecentJobs(state.recentJobs);

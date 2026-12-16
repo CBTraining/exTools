@@ -1,3 +1,5 @@
+export type GifPlaybackMode = 'normal' | 'reverse' | 'boomerang';
+
 export interface GifDefaults {
   /** Target frames per second for instant gif conversion (5-24) */
   fps: number;
@@ -18,6 +20,8 @@ export interface ImageShelfSettings {
   enabled: boolean;
   /** Automatically detect Chrome's native right-click "Copy image" */
   autoDetectNativeCopy: boolean;
+  /** Max size in megabytes when dropping an image onto the compress drop zone (default 10) */
+  compressCapMb: number;
 }
 
 export interface ExtensionSettings {
@@ -29,7 +33,7 @@ export interface ExtensionSettings {
   imageShelf: ImageShelfSettings;
   /** Detect <video> elements hidden behind transparent player overlays on right-click */
   detectOverlayVideos: boolean;
-  /** Show a floating drop zone when dragging local video files into the browser window */
+  /** Show a floating drop zone when dragging local videos or images into the browser window */
   enableVideoDropZone: boolean;
 }
 
@@ -40,6 +44,10 @@ export interface GifConversionOptions {
   dither: boolean;
   startTimeSec: number;
   endTimeSec?: number;
+  /** Playback speed multiplier (0.5, 1, 1.5, 2) */
+  speed?: number;
+  /** Playback direction mode */
+  playbackMode?: GifPlaybackMode;
   /** Strict upper bound on output gif size in bytes (e.g., 50 * 1024 * 1024) */
   maxBytes?: number;
   filename: string;
@@ -67,6 +75,18 @@ export interface ImageShelfPayload {
   height: number;
   bytes: number;
   filename: string;
+  fingerprint?: string;
+}
+
+export interface ImageShelfState {
+  items: ImageShelfPayload[];
+  activeToken: string | null;
+}
+
+export interface RecentColorRecord {
+  hex: string;
+  rgb: string;
+  createdAt: number;
 }
 
 export type JobPhase =
@@ -88,6 +108,10 @@ export interface JobProgressUpdate {
   percent: number;
   label: string;
   detail?: string;
+  /** Optional toast header tag (defaults to "gif") */
+  category?: string;
+  /** Optional swatch hex color displayed in the toast icon area */
+  accentColor?: string;
   outputBytes?: number;
   filename?: string;
   error?: string;

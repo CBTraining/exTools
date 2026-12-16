@@ -197,11 +197,16 @@ describe('Modular ActionRegistry', () => {
 
     const startInstantConversion = vi.fn().mockResolvedValue(undefined);
     const openCustomModal = vi.fn().mockResolvedValue(undefined);
+    const grabVideoFrame = vi.fn().mockResolvedValue(undefined);
     const copyImageAsPng = vi.fn().mockResolvedValue(undefined);
+    const saveImageAsFormat = vi.fn().mockResolvedValue(undefined);
+    const copyCleanLink = vi.fn().mockResolvedValue(undefined);
+    const pickColor = vi.fn().mockResolvedValue(undefined);
 
     const registry = createActionRegistry({
-      videoToGif: { startInstantConversion, openCustomModal },
-      imageShelf: { copyImageAsPng },
+      videoToGif: { startInstantConversion, openCustomModal, grabVideoFrame },
+      imageShelf: { copyImageAsPng, saveImageAsFormat },
+      utilities: { copyCleanLink, pickColor },
     });
 
     const customSettings = {
@@ -211,22 +216,34 @@ describe('Modular ActionRegistry', () => {
 
     await registry.rebuildContextMenus(customSettings);
 
-    // 3 primary video actions + 3 hidden overlay video actions + 1 image action = 7
-    expect(created).toHaveLength(7);
+    // 4 primary video actions + 4 hidden overlay video actions + 3 image actions + 2 quick tools = 13
+    expect(created).toHaveLength(13);
     const cappedItem = created.find((c) => c.id === 'video-save-gif-capped');
     expect(cappedItem?.title).toBe('Save as gif (under 25mb)');
 
+    const grabItem = created.find((c) => c.id === 'video-grab-frame');
+    expect(grabItem?.title).toBe('Grab video frame as png');
+
     const imageItem = created.find((c) => c.id === 'image-copy-png');
     expect(imageItem?.title).toBe('Copy image as png');
+
+    const saveJpgItem = created.find((c) => c.id === 'image-save-jpg');
+    expect(saveJpgItem?.title).toBe('Save image as jpg');
+
+    const cleanLinkItem = created.find((c) => c.id === 'utility-clean-link');
+    expect(cleanLinkItem?.title).toBe('Copy clean link');
+
+    const pickColorItem = created.find((c) => c.id === 'utility-pick-color');
+    expect(pickColorItem?.title).toBe('Pick color');
 
     const overlayItem = created.find(
       (c) => c.id === `${OVERLAY_MENU_PREFIX}video-save-gif-capped`
     );
     expect(overlayItem?.visible).toBe(false);
 
-    // Toggling overlay video hint reveals the fallback menu items
+    // Toggling overlay video hint reveals all 4 fallback menu items
     await registry.setOverlayVideoMenuVisible(true);
-    expect(updated.filter((u) => u.visible === true)).toHaveLength(3);
+    expect(updated.filter((u) => u.visible === true)).toHaveLength(4);
 
     // Dispatch click on the overlay fallback item
     const handled = await registry.handleMenuClick(
@@ -243,6 +260,29 @@ describe('Modular ActionRegistry', () => {
     expect(startInstantConversion).toHaveBeenCalledTimes(1);
     expect(startInstantConversion.mock.calls[0][1]).toBe('capped');
     expect(startInstantConversion.mock.calls[0][0].viaOverlayFallback).toBe(true);
+
+    // Dispatch Save image as jpg and Copy clean link
+    await registry.handleMenuClick(
+      {
+        menuItemId: 'image-save-jpg',
+        editable: false,
+        srcUrl: 'https://example.com/photo.webp',
+      } as chrome.contextMenus.OnClickData,
+      { id: 42 } as chrome.tabs.Tab,
+      customSettings
+    );
+    expect(saveImageAsFormat).toHaveBeenCalledWith(expect.anything(), 'jpg');
+
+    await registry.handleMenuClick(
+      {
+        menuItemId: 'utility-clean-link',
+        editable: false,
+        linkUrl: 'https://example.com/?utm_source=test',
+      } as chrome.contextMenus.OnClickData,
+      { id: 42 } as chrome.tabs.Tab,
+      customSettings
+    );
+    expect(copyCleanLink).toHaveBeenCalledTimes(1);
   });
 });
 

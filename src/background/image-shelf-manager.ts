@@ -1,12 +1,28 @@
 import type { ActionExecutionContext } from '../actions/types.js';
-import type { ContentMessage, OffscreenMessage } from '../shared/messages.js';
+import type {
+  ContentMessage,
+  InPageFrameCaptureResponse,
+  OffscreenMessage,
+} from '../shared/messages.js';
 import {
   isExtensionOwnedBlobUrl,
   isSafeHttpUrl,
+  isSafeHttpVideoUrl,
   isSameOriginUrl,
 } from '../shared/security.js';
-import { derivePngFilename, getSettings, sanitizePngFilename } from '../shared/storage.js';
-import type { ImageShelfPayload } from '../shared/types.js';
+import {
+  deriveJpgFilename,
+  derivePngFilename,
+  formatBytes,
+  getSettings,
+  sanitizeImageFilename,
+  sanitizePngFilename,
+} from '../shared/storage.js';
+import type {
+  ImageShelfPayload,
+  ImageShelfState,
+  JobProgressUpdate,
+} from '../shared/types.js';
 import { acquireOffscreenLease, ensureOffscreenDocument } from './offscreen-manager.js';
 
 interface PendingImageRequest {
@@ -15,18 +31,23 @@ interface PendingImageRequest {
   releaseLease: () => void;
 }
 
-interface ImageOffscreenResult {
+export interface ImageOffscreenResult {
   ok: boolean;
   pngBase64?: string;
+  mimeType?: string;
+  ext?: 'png' | 'jpg' | 'webp';
   width?: number;
   height?: number;
   bytes?: number;
+  originalBytes?: number;
   fingerprint?: string;
   error?: string;
 }
 
-const SESSION_SHELF_KEY = 'extools_active_shelf_v1';
-const MAX_SESSION_STORE_BASE64_CHARS = 7_500_000; // Keep well under chrome.storage.session 10 mb quota
+const SESSION_SHELF_STACK_KEY = 'extools_shelf_stack_v2';
+const LEGACY_SESSION_SHELF_KEY = 'extools_active_shelf_v1';
+const MAX_SHELF_ITEMS = 5;
+const MAX_SESSION_STORE_BASE64_CHARS = 7_200_000; // Keep safely under chrome.storage.session 10 mb quota
 const TAB_COPY_COOLDOWN_MS = 350;
 
 function generateToken(prefix: string): string {
@@ -42,41 +63,92 @@ export class ImageShelfManager {
   private readonly pendingRequests = new Map<string, PendingImageRequest>();
   private readonly tabInFlight = new Set<number>();
   private readonly tabLastTrigger = new Map<number, number>();
-  private currentShelf: ImageShelfPayload | null = null;
+  private shelfItems: ImageShelfPayload[] = [];
+  private activeToken: string | null = null;
   private hydratedFromSession = false;
   private lastClipboardFingerprint: string | null = null;
 
-  private async ensureHydrated(): Promise<ImageShelfPayload | null> {
-    if (this.currentShelf) return this.currentShelf;
-    if (this.hydratedFromSession) return null;
+  private getStateSnapshot(): ImageShelfState {
+    const active =
+      this.activeToken && this.shelfItems.some((item) => item.shelfToken === this.activeToken)
+        ? this.activeToken
+        : this.shelfItems[0]?.shelfToken ?? null;
+    this.activeToken = active;
+    return {
+      items: this.shelfItems.slice(0, MAX_SHELF_ITEMS),
+      activeToken: active,
+    };
+  }
+
+  private async ensureHydrated(): Promise<ImageShelfState> {
+    if (this.shelfItems.length > 0) return this.getStateSnapshot();
+    if (this.hydratedFromSession) return this.getStateSnapshot();
     this.hydratedFromSession = true;
 
     try {
       if (chrome.storage?.session) {
-        const res = await chrome.storage.session.get(SESSION_SHELF_KEY);
-        const stored = res[SESSION_SHELF_KEY] as ImageShelfPayload | undefined;
-        if (stored && typeof stored.shelfToken === 'string' && stored.pngBase64) {
-          this.currentShelf = stored;
+        const res = await chrome.storage.session.get([
+          SESSION_SHELF_STACK_KEY,
+          LEGACY_SESSION_SHELF_KEY,
+        ]);
+        const stack = res[SESSION_SHELF_STACK_KEY] as ImageShelfState | undefined;
+        if (stack && Array.isArray(stack.items) && stack.items.length > 0) {
+          this.shelfItems = stack.items
+            .filter((item) => item && typeof item.shelfToken === 'string' && Boolean(item.pngBase64))
+            .slice(0, MAX_SHELF_ITEMS);
+          this.activeToken = stack.activeToken ?? this.shelfItems[0]?.shelfToken ?? null;
+        } else {
+          const legacy = res[LEGACY_SESSION_SHELF_KEY] as ImageShelfPayload | undefined;
+          if (legacy && typeof legacy.shelfToken === 'string' && legacy.pngBase64) {
+            this.shelfItems = [legacy];
+            this.activeToken = legacy.shelfToken;
+          }
         }
       }
     } catch {
       // Ignore session storage errors in restricted contexts
     }
-    return this.currentShelf;
+    return this.getStateSnapshot();
   }
 
-  private async persistShelf(payload: ImageShelfPayload | null): Promise<void> {
-    this.currentShelf = payload;
+  private async persistShelf(): Promise<void> {
     this.hydratedFromSession = true;
     try {
       if (!chrome.storage?.session) return;
-      if (payload && payload.pngBase64.length <= MAX_SESSION_STORE_BASE64_CHARS) {
-        await chrome.storage.session.set({ [SESSION_SHELF_KEY]: payload });
-      } else {
-        await chrome.storage.session.remove(SESSION_SHELF_KEY);
+      if (this.shelfItems.length === 0) {
+        await chrome.storage.session.remove([SESSION_SHELF_STACK_KEY, LEGACY_SESSION_SHELF_KEY]);
+        return;
       }
+
+      // Pack newest items within session storage quota
+      const storable: ImageShelfPayload[] = [];
+      let totalChars = 0;
+      for (const item of this.shelfItems.slice(0, MAX_SHELF_ITEMS)) {
+        if (totalChars + item.pngBase64.length > MAX_SESSION_STORE_BASE64_CHARS) {
+          if (storable.length === 0) {
+            // Single oversized PNG: keep live in worker memory without exceeding session quota
+            await chrome.storage.session.remove([SESSION_SHELF_STACK_KEY, LEGACY_SESSION_SHELF_KEY]);
+            return;
+          }
+          break;
+        }
+        storable.push(item);
+        totalChars += item.pngBase64.length;
+      }
+
+      const activeToken =
+        this.activeToken && storable.some((i) => i.shelfToken === this.activeToken)
+          ? this.activeToken
+          : storable[0]?.shelfToken ?? null;
+
+      await chrome.storage.session.set({
+        [SESSION_SHELF_STACK_KEY]: {
+          items: storable,
+          activeToken,
+        } satisfies ImageShelfState,
+      });
     } catch {
-      // Non-fatal: shelf still stays live in service worker memory
+      // Non-fatal: stack stays live in service worker memory
     }
   }
 
@@ -100,30 +172,60 @@ export class ImageShelfManager {
     return /^https?:\/\//i.test(url) || /^file:\/\//i.test(url);
   }
 
+  private async sendToFrame(
+    tabId: number,
+    frameId: number,
+    message: ContentMessage,
+    allowInject = true
+  ): Promise<unknown> {
+    try {
+      return await chrome.tabs.sendMessage(tabId, message, { frameId });
+    } catch {
+      if (!allowInject) return null;
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [frameId] },
+          files: ['content.js'],
+        });
+        return await chrome.tabs.sendMessage(tabId, message, { frameId });
+      } catch {
+        return null;
+      }
+    }
+  }
+
   private async sendToTopFrame(
     tabId: number,
     message: ContentMessage,
     allowInject = true
   ): Promise<void> {
+    await this.sendToFrame(tabId, 0, message, allowInject);
+  }
+
+  private notifyToast(tabId: number, update: JobProgressUpdate): void {
+    void this.sendToTopFrame(tabId, {
+      type: 'JOB_PROGRESS_UPDATE',
+      update,
+    });
+  }
+
+  private async broadcastToAllTabs(message: ContentMessage): Promise<void> {
     try {
-      await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
+      const tabs = await chrome.tabs.query({});
+      await Promise.all(
+        tabs
+          .filter((t) => t.id !== undefined && this.isScriptableUrl(t.url))
+          .map((t) => this.sendToTopFrame(t.id!, message, false))
+      );
     } catch {
-      if (!allowInject) return;
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId, frameIds: [0] },
-          files: ['content.js'],
-        });
-        await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
-      } catch {
-        // Tab may not allow scripting (e.g., chrome:// pages)
-      }
+      // Best-effort broadcast
     }
   }
 
   private async callOffscreenImage(
     requestId: string,
-    message: OffscreenMessage
+    message: OffscreenMessage,
+    timeoutMs = 25000
   ): Promise<ImageOffscreenResult> {
     const releaseLease = acquireOffscreenLease();
     try {
@@ -140,8 +242,8 @@ export class ImageShelfManager {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
         releaseLease();
-        resolve({ ok: false, error: 'Image conversion timed out' });
-      }, 20000);
+        resolve({ ok: false, error: 'Image operation timed out' });
+      }, timeoutMs);
 
       this.pendingRequests.set(requestId, { resolve, timer, releaseLease });
       chrome.runtime.sendMessage(message).catch((err) => {
@@ -160,9 +262,12 @@ export class ImageShelfManager {
     requestId: string;
     ok: boolean;
     pngBase64?: string;
+    mimeType?: string;
+    ext?: 'png' | 'jpg' | 'webp';
     width?: number;
     height?: number;
     bytes?: number;
+    originalBytes?: number;
     fingerprint?: string;
     error?: string;
   }): void {
@@ -174,45 +279,130 @@ export class ImageShelfManager {
     pending.resolve(payload);
   }
 
+  private async downloadBase64File(
+    base64Data: string,
+    mimeType: string,
+    filename: string
+  ): Promise<boolean> {
+    const releaseLease = acquireOffscreenLease();
+    try {
+      await ensureOffscreenDocument();
+      const requestId = generateToken('dlimg');
+      const resp = (await chrome.runtime.sendMessage({
+        type: 'OFFSCREEN_CREATE_PNG_BLOB_URL',
+        requestId,
+        pngBase64: base64Data,
+        mimeType,
+      } satisfies OffscreenMessage)) as { ok?: boolean; url?: string } | null;
+
+      if (!resp?.ok || !resp.url) {
+        releaseLease();
+        return false;
+      }
+
+      const extOrigin = new URL(chrome.runtime.getURL('')).origin;
+      if (!isExtensionOwnedBlobUrl(resp.url, extOrigin)) {
+        releaseLease();
+        return false;
+      }
+
+      const downloadId = await chrome.downloads.download({
+        url: resp.url,
+        filename,
+        saveAs: false,
+      });
+
+      const blobUrl = resp.url;
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        void chrome.runtime
+          .sendMessage({ type: 'OFFSCREEN_REVOKE_URL', url: blobUrl } satisfies OffscreenMessage)
+          .catch(() => {})
+          .finally(() => releaseLease());
+      };
+
+      const onChanged = (delta: chrome.downloads.DownloadDelta) => {
+        if (
+          delta.id === downloadId &&
+          delta.state &&
+          (delta.state.current === 'complete' || delta.state.current === 'interrupted')
+        ) {
+          chrome.downloads.onChanged.removeListener(onChanged);
+          cleanup();
+        }
+      };
+      chrome.downloads.onChanged.addListener(onChanged);
+      setTimeout(() => {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        cleanup();
+      }, 60000);
+
+      return true;
+    } catch {
+      releaseLease();
+      return false;
+    }
+  }
+
   private async activateGlobalShelf(
     sourceTabId: number,
     res: ImageOffscreenResult,
     filename: string,
     writeToClipboard: boolean
-  ): Promise<void> {
+  ): Promise<ImageShelfPayload | null> {
     if (!res.ok || !res.pngBase64 || !res.width || !res.height || !res.bytes) {
-      return;
+      return null;
     }
+
+    await this.ensureHydrated();
 
     if (res.fingerprint) {
       this.lastClipboardFingerprint = res.fingerprint;
     }
 
     const safeFilename = sanitizePngFilename(filename);
-    const shelfToken = generateToken('shelf');
 
-    const payload: ImageShelfPayload = {
-      shelfToken,
-      pngBase64: res.pngBase64,
-      width: res.width,
-      height: res.height,
-      bytes: res.bytes,
-      filename: safeFilename,
-    };
+    // Deduplicate: if exact fingerprint is already in stack, promote it to the top
+    const existingIdx = res.fingerprint
+      ? this.shelfItems.findIndex((item) => item.fingerprint === res.fingerprint)
+      : -1;
 
-    await this.persistShelf(payload);
+    let payload: ImageShelfPayload;
+    if (existingIdx >= 0) {
+      payload = this.shelfItems[existingIdx];
+      this.shelfItems.splice(existingIdx, 1);
+      this.shelfItems.unshift(payload);
+    } else {
+      payload = {
+        shelfToken: generateToken('shelf'),
+        pngBase64: res.pngBase64,
+        width: res.width,
+        height: res.height,
+        bytes: res.bytes,
+        filename: safeFilename,
+        fingerprint: res.fingerprint,
+      };
+      this.shelfItems = [payload, ...this.shelfItems].slice(0, MAX_SHELF_ITEMS);
+    }
 
+    this.activeToken = payload.shelfToken;
+    await this.persistShelf();
+
+    const state = this.getStateSnapshot();
     await this.sendToTopFrame(sourceTabId, {
       type: 'SHOW_IMAGE_SHELF',
-      payload,
+      state,
       writeToClipboard,
     });
+    return payload;
   }
 
   /**
-   * Returns the active global PNG shelf so newly loaded tabs render it immediately.
+   * Returns the active global PNG stack state so newly loaded tabs render it immediately.
    */
-  async getActiveShelf(): Promise<ImageShelfPayload | null> {
+  async getActiveShelfState(): Promise<ImageShelfState> {
     return await this.ensureHydrated();
   }
 
@@ -220,15 +410,15 @@ export class ImageShelfManager {
    * Called on tab activation or navigation so the persistent PNG shelf follows the user between tabs.
    */
   async syncShelfToTab(tabId: number, tabUrl?: string): Promise<void> {
-    const shelf = await this.ensureHydrated();
-    if (!shelf) return;
+    const state = await this.ensureHydrated();
+    if (state.items.length === 0) return;
     if (tabUrl && !this.isScriptableUrl(tabUrl)) return;
 
     await this.sendToTopFrame(
       tabId,
       {
         type: 'SHOW_IMAGE_SHELF',
-        payload: shelf,
+        state,
         writeToClipboard: false,
       },
       true
@@ -236,32 +426,58 @@ export class ImageShelfManager {
   }
 
   /**
-   * Dismisses the global PNG shelf everywhere when the user clicks × or swipes it away.
+   * Switches which thumbnail in the stack is active for dragging/downloading.
+   */
+  async selectShelfItem(shelfToken: string): Promise<void> {
+    await this.ensureHydrated();
+    if (!this.shelfItems.some((i) => i.shelfToken === shelfToken)) return;
+    this.activeToken = shelfToken;
+    await this.persistShelf();
+    await this.broadcastToAllTabs({
+      type: 'SHOW_IMAGE_SHELF',
+      state: this.getStateSnapshot(),
+      writeToClipboard: false,
+    });
+  }
+
+  /**
+   * Dismisses one item from the stack everywhere; promotes the next item if any remain.
    */
   async dismissShelf(shelfToken: string): Promise<void> {
-    const current = await this.ensureHydrated();
-    if (!current || current.shelfToken !== shelfToken) {
-      return;
+    await this.ensureHydrated();
+    const idx = this.shelfItems.findIndex((i) => i.shelfToken === shelfToken);
+    if (idx < 0) return;
+
+    this.shelfItems.splice(idx, 1);
+    if (this.activeToken === shelfToken) {
+      this.activeToken = this.shelfItems[0]?.shelfToken ?? null;
     }
 
-    await this.persistShelf(null);
+    await this.persistShelf();
 
-    try {
-      const tabs = await chrome.tabs.query({});
-      await Promise.all(
-        tabs
-          .filter((t) => t.id !== undefined && this.isScriptableUrl(t.url))
-          .map((t) =>
-            this.sendToTopFrame(
-              t.id!,
-              { type: 'HIDE_IMAGE_SHELF', shelfToken },
-              false
-            )
-          )
-      );
-    } catch {
-      // Best-effort broadcast
+    if (this.shelfItems.length > 0) {
+      await this.broadcastToAllTabs({
+        type: 'SHOW_IMAGE_SHELF',
+        state: this.getStateSnapshot(),
+        writeToClipboard: false,
+      });
+    } else {
+      await this.broadcastToAllTabs({
+        type: 'HIDE_IMAGE_SHELF',
+        shelfToken,
+      });
     }
+  }
+
+  /**
+   * Clears all stacked PNG items across every tab.
+   */
+  async clearAllShelf(): Promise<void> {
+    await this.ensureHydrated();
+    this.shelfItems = [];
+    this.activeToken = null;
+    await this.persistShelf();
+    await this.broadcastToAllTabs({ type: 'HIDE_IMAGE_SHELF' });
   }
 
   /**
@@ -294,9 +510,318 @@ export class ImageShelfManager {
       requestId,
       imageUrl,
       includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+      format: 'png',
     });
 
     await this.activateGlobalShelf(tabId, res, filename, true);
+  }
+
+  /**
+   * Triggered by right-click -> "Save image as png" or "Save image as jpg".
+   */
+  async saveImageAsFormatFromContextMenu(
+    ctx: ActionExecutionContext,
+    format: 'png' | 'jpg'
+  ): Promise<void> {
+    const tabId = ctx.tab.id;
+    const imageUrl = ctx.info.srcUrl;
+    if (tabId === undefined || !imageUrl) return;
+
+    const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? '';
+    const filename =
+      format === 'jpg'
+        ? deriveJpgFilename(imageUrl, pageUrl)
+        : derivePngFilename(imageUrl, pageUrl);
+    const toastId = generateToken('imgsave');
+
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: 'image',
+      phase: 'encoding',
+      percent: 30,
+      label: `Converting image to ${format}...`,
+      detail: filename,
+    });
+
+    let res: ImageOffscreenResult;
+    if (imageUrl.startsWith('data:image/')) {
+      const comma = imageUrl.indexOf(',');
+      if (comma <= 0) return;
+      const mime = imageUrl.slice(5, comma).split(';')[0] || 'image/png';
+      const base64Data = imageUrl.slice(comma + 1);
+      const requestId = generateToken('imgfmt');
+      res = await this.callOffscreenImage(requestId, {
+        type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
+        requestId,
+        mimeType: mime,
+        base64Data,
+        format,
+      });
+    } else if (isSafeHttpUrl(imageUrl)) {
+      const requestId = generateToken('imgfmt');
+      res = await this.callOffscreenImage(requestId, {
+        type: 'OFFSCREEN_CONVERT_IMAGE_URL',
+        requestId,
+        imageUrl,
+        includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+        format,
+      });
+    } else {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'error',
+        percent: 0,
+        label: 'Could not save image',
+        error: 'Unsupported image url protocol.',
+      });
+      return;
+    }
+
+    if (!res.ok || !res.pngBase64 || !res.bytes) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'error',
+        percent: 0,
+        label: `Failed to save as ${format}`,
+        error: res.error || 'Could not decode image.',
+      });
+      return;
+    }
+
+    const mimeType = res.mimeType || (format === 'jpg' ? 'image/jpeg' : 'image/png');
+    const safeFilename = sanitizeImageFilename(filename, format);
+    const ok = await this.downloadBase64File(res.pngBase64, mimeType, safeFilename);
+    if (!ok) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'error',
+        percent: 0,
+        label: 'Download failed',
+        error: 'Could not save converted image.',
+      });
+      return;
+    }
+
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: 'image',
+      phase: 'done',
+      percent: 100,
+      label: `Saved ${safeFilename}`,
+      detail: `${formatBytes(res.bytes)} · ${res.width ?? 0}×${res.height ?? 0}`,
+      outputBytes: res.bytes,
+      filename: safeFilename,
+    });
+  }
+
+  /**
+   * Triggered by right-click on video -> "Grab video frame as png".
+   * Grabs exact paused/current frame locally and opens it in the draggable PNG dock.
+   */
+  async grabVideoFrameFromContextMenu(ctx: ActionExecutionContext): Promise<void> {
+    const tabId = ctx.tab.id;
+    if (tabId === undefined) return;
+    const frameId = ctx.info.frameId ?? 0;
+    const fallbackSrc = ctx.info.srcUrl;
+    const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? '';
+    const toastId = generateToken('vframe');
+
+    const captured = (await this.sendToFrame(
+      tabId,
+      frameId,
+      {
+        type: 'CAPTURE_VIDEO_FRAME_IN_PAGE',
+        fallbackSrcUrl: fallbackSrc,
+      },
+      true
+    )) as InPageFrameCaptureResponse | null;
+
+    if (captured?.ok && captured.pngBase64) {
+      const requestId = generateToken('framepng');
+      const res = await this.callOffscreenImage(requestId, {
+        type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
+        requestId,
+        mimeType: 'image/png',
+        base64Data: captured.pngBase64,
+        format: 'png',
+      });
+      const filename =
+        captured.suggestedFilename || derivePngFilename(captured.srcUrl ?? fallbackSrc, pageUrl);
+      const item = await this.activateGlobalShelf(tabId, res, filename, true);
+      if (item) {
+        this.notifyToast(tabId, {
+          jobId: toastId,
+          category: 'frame',
+          phase: 'done',
+          percent: 100,
+          label: 'Grabbed video frame as png',
+          detail: `${item.width}×${item.height} · ${formatBytes(item.bytes)} · ready in dock`,
+        });
+        return;
+      }
+    }
+
+    // Fallback for cross-origin tainted <video>: fetch & extract exact frame in offscreen document
+    const videoUrl = captured?.srcUrl ?? fallbackSrc;
+    if (isSafeHttpVideoUrl(videoUrl)) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'frame',
+        phase: 'capturing',
+        percent: 35,
+        label: 'Grabbing video frame...',
+        detail: 'Extracting lossless png locally',
+      });
+
+      const requestId = generateToken('offframe');
+      const res = await this.callOffscreenImage(
+        requestId,
+        {
+          type: 'OFFSCREEN_CAPTURE_VIDEO_FRAME',
+          requestId,
+          videoUrl,
+          includeCredentials: isSameOriginUrl(videoUrl, pageUrl),
+          timeSec: captured?.currentTime ?? 0,
+        },
+        30000
+      );
+
+      if (res.ok && res.pngBase64) {
+        const filename =
+          captured?.suggestedFilename || derivePngFilename(videoUrl, pageUrl);
+        const item = await this.activateGlobalShelf(tabId, res, filename, true);
+        if (item) {
+          this.notifyToast(tabId, {
+            jobId: toastId,
+            category: 'frame',
+            phase: 'done',
+            percent: 100,
+            label: 'Grabbed video frame as png',
+            detail: `${item.width}×${item.height} · ${formatBytes(item.bytes)} · ready in dock`,
+          });
+          return;
+        }
+      }
+    }
+
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: 'frame',
+      phase: 'error',
+      percent: 0,
+      label: 'Could not grab video frame',
+      error:
+        captured?.error ||
+        'Video frame is protected or unavailable. Try pausing the video first.',
+    });
+  }
+
+  /**
+   * Triggered when a local image file is dropped onto the floating drop zone.
+   *  - 'png': converts to lossless PNG, adds to top-right draggable dock, and auto-downloads.
+   *  - 'compress': adaptively compresses under settings.imageShelf.compressCapMb and auto-downloads.
+   */
+  async handleDroppedImage(
+    tabId: number,
+    mode: 'png' | 'compress',
+    mimeType: string,
+    base64Data: string,
+    filename: string
+  ): Promise<void> {
+    const settings = await getSettings();
+    const toastId = generateToken('dropimg');
+    const capMb = Math.max(1, Math.min(50, Math.round(settings.imageShelf.compressCapMb || 10)));
+
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: 'image',
+      phase: 'encoding',
+      percent: 35,
+      label:
+        mode === 'compress'
+          ? `Compressing image under ${capMb}mb...`
+          : 'Converting image to png...',
+      detail: filename,
+    });
+
+    const requestId = generateToken('dimg');
+    const res =
+      mode === 'compress'
+        ? await this.callOffscreenImage(requestId, {
+            type: 'OFFSCREEN_COMPRESS_IMAGE_BASE64',
+            requestId,
+            mimeType,
+            base64Data,
+            maxBytes: capMb * 1024 * 1024,
+          })
+        : await this.callOffscreenImage(requestId, {
+            type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
+            requestId,
+            mimeType,
+            base64Data,
+            format: 'png',
+          });
+
+    if (!res.ok || !res.pngBase64 || !res.bytes) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'error',
+        percent: 0,
+        label: 'Image processing failed',
+        error: res.error || 'Could not decode dropped image.',
+      });
+      return;
+    }
+
+    if (mode === 'png') {
+      const safeFilename = sanitizePngFilename(filename);
+      await this.activateGlobalShelf(tabId, res, safeFilename, false);
+      await this.downloadBase64File(res.pngBase64, 'image/png', safeFilename);
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'done',
+        percent: 100,
+        label: `Converted ${safeFilename}`,
+        detail: `${res.width ?? 0}×${res.height ?? 0} · ${formatBytes(res.bytes)} · saved & added to dock`,
+        outputBytes: res.bytes,
+        filename: safeFilename,
+      });
+      return;
+    }
+
+    const outExt = res.ext ?? 'jpg';
+    const outMime = res.mimeType ?? (outExt === 'webp' ? 'image/webp' : 'image/jpeg');
+    const stem = filename.replace(/\.[a-z0-9]{1,6}$/i, '');
+    const safeFilename = sanitizeImageFilename(`${stem}_under${capMb}mb`, outExt);
+    const saved = await this.downloadBase64File(res.pngBase64, outMime, safeFilename);
+    if (!saved) {
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'error',
+        percent: 0,
+        label: 'Download failed',
+        error: 'Could not save compressed image.',
+      });
+      return;
+    }
+
+    const origNote = res.originalBytes ? `${formatBytes(res.originalBytes)} → ` : '';
+    this.notifyToast(tabId, {
+      jobId: toastId,
+      category: 'image',
+      phase: 'done',
+      percent: 100,
+      label: `Compressed ${safeFilename}`,
+      detail: `${origNote}${formatBytes(res.bytes)} · ${res.width ?? 0}×${res.height ?? 0}`,
+      outputBytes: res.bytes,
+      filename: safeFilename,
+    });
   }
 
   /**
@@ -320,6 +845,7 @@ export class ImageShelfManager {
         requestId,
         imageUrl,
         includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+        format: 'png',
       });
 
       const filename = suggestedFilename || derivePngFilename(imageUrl, pageUrl);
@@ -350,6 +876,7 @@ export class ImageShelfManager {
         requestId,
         mimeType,
         base64Data,
+        format: 'png',
       });
 
       const filename = suggestedFilename || `image_${Date.now().toString(36)}.png`;
@@ -398,72 +925,18 @@ export class ImageShelfManager {
   }
 
   /**
-   * Downloads the active global PNG shelf cleanly from any tab presenting the valid shelfToken.
+   * Downloads any PNG item in the global stack matching shelfToken.
    */
   async downloadShelfPng(shelfToken: string): Promise<boolean> {
-    const shelf = await this.ensureHydrated();
-    if (!shelf || shelf.shelfToken !== shelfToken) {
+    await this.ensureHydrated();
+    const item = this.shelfItems.find((i) => i.shelfToken === shelfToken);
+    if (!item) {
       return false;
     }
-
-    const releaseLease = acquireOffscreenLease();
-    try {
-      await ensureOffscreenDocument();
-      const requestId = generateToken('dlpng');
-      const resp = (await chrome.runtime.sendMessage({
-        type: 'OFFSCREEN_CREATE_PNG_BLOB_URL',
-        requestId,
-        pngBase64: shelf.pngBase64,
-      } satisfies OffscreenMessage)) as { ok?: boolean; url?: string } | null;
-
-      if (!resp?.ok || !resp.url) {
-        releaseLease();
-        return false;
-      }
-
-      const extOrigin = new URL(chrome.runtime.getURL('')).origin;
-      if (!isExtensionOwnedBlobUrl(resp.url, extOrigin)) {
-        releaseLease();
-        return false;
-      }
-
-      const downloadId = await chrome.downloads.download({
-        url: resp.url,
-        filename: sanitizePngFilename(shelf.filename),
-        saveAs: false,
-      });
-
-      const blobUrl = resp.url;
-      let cleaned = false;
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        void chrome.runtime
-          .sendMessage({ type: 'OFFSCREEN_REVOKE_URL', url: blobUrl } satisfies OffscreenMessage)
-          .catch(() => {})
-          .finally(() => releaseLease());
-      };
-
-      const onChanged = (delta: chrome.downloads.DownloadDelta) => {
-        if (
-          delta.id === downloadId &&
-          delta.state &&
-          (delta.state.current === 'complete' || delta.state.current === 'interrupted')
-        ) {
-          chrome.downloads.onChanged.removeListener(onChanged);
-          cleanup();
-        }
-      };
-      chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        cleanup();
-      }, 60000);
-
-      return true;
-    } catch {
-      releaseLease();
-      return false;
-    }
+    return await this.downloadBase64File(
+      item.pngBase64,
+      'image/png',
+      sanitizePngFilename(item.filename)
+    );
   }
 }
