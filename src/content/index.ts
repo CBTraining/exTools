@@ -547,28 +547,25 @@ function onDocumentCopy(event: ClipboardEvent): void {
   }
 }
 
-function syncActiveShelf(): void {
+function syncContentBootstrap(): void {
   if (tornDown) return;
-  void safeSendMessage<{ state?: ImageShelfState }>({
-    type: 'GET_ACTIVE_IMAGE_SHELF',
-  }).then((res) => {
-    if (!res?.state) return;
-    if (res.state.items.length > 0) {
-      imageDock.show(res.state, false);
-    } else {
-      imageDock.hideFromRemote();
-    }
-  });
-}
-
-function syncDropZoneConfig(): void {
-  if (tornDown) return;
-  void safeSendMessage<{ enabled?: boolean; imageCompressCapMb?: number }>({
-    type: 'GET_DROP_ZONE_CONFIG',
+  void safeSendMessage<{
+    state?: ImageShelfState;
+    dropZoneEnabled?: boolean;
+    imageCompressCapMb?: number;
+  }>({
+    type: 'GET_CONTENT_BOOTSTRAP',
   }).then((res) => {
     if (!res) return;
-    if (typeof res.enabled === 'boolean') {
-      dropZoneEnabled = res.enabled;
+    if (res.state) {
+      if (res.state.items.length > 0) {
+        imageDock.show(res.state, false);
+      } else {
+        imageDock.hideFromRemote();
+      }
+    }
+    if (typeof res.dropZoneEnabled === 'boolean') {
+      dropZoneEnabled = res.dropZoneEnabled;
       if (!dropZoneEnabled) {
         videoDropZone.hide();
       }
@@ -581,14 +578,13 @@ function syncDropZoneConfig(): void {
 
 function onVisibilityChange(): void {
   if (document.visibilityState === 'visible') {
-    syncActiveShelf();
-    syncDropZoneConfig();
+    syncContentBootstrap();
   }
 }
 
-document.addEventListener('mousedown', onDocumentMouseDown, true);
-document.addEventListener('contextmenu', onDocumentContextMenu, true);
-document.addEventListener('copy', onDocumentCopy, true);
+document.addEventListener('mousedown', onDocumentMouseDown, { capture: true, passive: true });
+document.addEventListener('contextmenu', onDocumentContextMenu, { capture: true, passive: true });
+document.addEventListener('copy', onDocumentCopy, { capture: true, passive: true });
 
 if (isExtensionContextValid()) {
   chrome.runtime.onMessage.addListener(
@@ -718,16 +714,15 @@ if (isExtensionContextValid()) {
   );
 }
 
-// Sync persistent PNG stack and media drop-zone preference on top frame
+// Sync persistent PNG stack and media drop-zone preference in one call on top frame
 if (window === window.top) {
-  syncActiveShelf();
-  syncDropZoneConfig();
+  syncContentBootstrap();
   document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('dragstart', onWindowDragStart, true);
-  window.addEventListener('dragenter', onWindowDragEnter, true);
-  window.addEventListener('dragover', onWindowDragOver, true);
-  window.addEventListener('dragleave', onWindowDragLeave, true);
-  window.addEventListener('drop', onWindowDropOrEnd, false);
-  window.addEventListener('dragend', onWindowDropOrEnd, true);
-  window.addEventListener('blur', onWindowDropOrEnd);
+  window.addEventListener('dragstart', onWindowDragStart, { capture: true, passive: true });
+  window.addEventListener('dragenter', onWindowDragEnter, { capture: true, passive: true });
+  window.addEventListener('dragover', onWindowDragOver, { capture: true, passive: true });
+  window.addEventListener('dragleave', onWindowDragLeave, { capture: true, passive: true });
+  window.addEventListener('drop', onWindowDropOrEnd, { capture: false, passive: true });
+  window.addEventListener('dragend', onWindowDropOrEnd, { capture: true, passive: true });
+  window.addEventListener('blur', onWindowDropOrEnd, { passive: true });
 }

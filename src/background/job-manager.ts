@@ -6,8 +6,11 @@ import type {
 } from '../shared/messages.js';
 import {
   isExtensionOwnedBlobUrl,
-  isSafeHttpVideoUrl,
+  isLocalPageOrigin,
+  isSafeFetchTarget,
   isSameOriginUrl,
+  MAX_CONCURRENT_GIF_JOBS,
+  MAX_PENDING_MODALS,
   MODAL_TOKEN_TTL_MS,
 } from '../shared/security.js';
 import {
@@ -191,6 +194,10 @@ export class GifJobManager {
     const meta = await this.inspectVideoInTab(tabId, frameId, fallbackSrc, pageUrl);
 
     this.pruneExpiredModalTokens();
+    if (this.pendingModals.size >= MAX_PENDING_MODALS) {
+      const oldestKey = this.pendingModals.keys().next().value;
+      if (oldestKey) this.pendingModals.delete(oldestKey);
+    }
     const modalToken = generateSecureToken('modal');
     this.pendingModals.set(modalToken, {
       token: modalToken,
@@ -286,6 +293,17 @@ export class GifJobManager {
 
       if (raw.type === 'DROP_VIDEO_START') {
         if (activeJob) return;
+        if (this.jobs.size >= MAX_CONCURRENT_GIF_JOBS) {
+          this.notifyTabProgress(tabId, frameId, {
+            jobId: generateSecureToken('busy'),
+            phase: 'error',
+            percent: 0,
+            label: 'Conversion queue is full',
+            error: `Wait for an active gif conversion to finish (max ${MAX_CONCURRENT_GIF_JOBS} at once).`,
+          });
+          port.disconnect();
+          return;
+        }
         const declared = Number(raw.totalBytes);
         if (!Number.isFinite(declared) || declared <= 0 || declared > 300 * 1024 * 1024) {
           port.disconnect();
@@ -408,6 +426,17 @@ export class GifJobManager {
     pageUrl: string,
     options: GifConversionOptions
   ): Promise<void> {
+    if (this.jobs.size >= MAX_CONCURRENT_GIF_JOBS) {
+      this.notifyTabProgress(tabId, frameId, {
+        jobId: generateSecureToken('busy'),
+        phase: 'error',
+        percent: 0,
+        label: 'Conversion queue is full',
+        error: `Wait for an active gif conversion to finish (max ${MAX_CONCURRENT_GIF_JOBS} at once).`,
+      });
+      return;
+    }
+
     const jobId = generateSecureToken('job');
     const job: ActiveJob = {
       jobId,
@@ -434,7 +463,8 @@ export class GifJobManager {
       detail: options.filename,
     });
 
-    if (isSafeHttpVideoUrl(srcUrl)) {
+    const allowPrivateNetwork = isLocalPageOrigin(pageUrl);
+    if (isSafeFetchTarget(srcUrl, allowPrivateNetwork)) {
       try {
         // Only send ambient cookies when the video URL is strictly same-origin with the tab
         const includeCredentials = isSameOriginUrl(srcUrl, pageUrl);
@@ -443,6 +473,7 @@ export class GifJobManager {
           jobId,
           videoUrl: srcUrl,
           includeCredentials,
+          allowPrivateNetwork,
           options,
         });
         return;

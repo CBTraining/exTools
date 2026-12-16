@@ -3,7 +3,7 @@ import {
   isAllowedVideoContentType,
   isBackgroundSender,
   isExtensionOwnedBlobUrl,
-  isSafeHttpVideoUrl,
+  isSafeFetchTarget,
   MAX_FETCH_VIDEO_BYTES,
   MAX_INPAGE_BASE64_CHARS,
 } from '../shared/security.js';
@@ -194,10 +194,11 @@ async function runConversionJob(
 async function fetchVideoBlob(
   jobId: string,
   videoUrl: string,
-  includeCredentials: boolean
+  includeCredentials: boolean,
+  allowPrivateNetwork = false
 ): Promise<Blob> {
-  if (!isSafeHttpVideoUrl(videoUrl)) {
-    throw new Error('Blocked unsupported video url protocol.');
+  if (!isSafeFetchTarget(videoUrl, allowPrivateNetwork)) {
+    throw new Error('Blocked unsafe or private network video url.');
   }
 
   emitProgress({
@@ -212,12 +213,18 @@ async function fetchVideoBlob(
 
   const response = await fetch(videoUrl, {
     credentials: includeCredentials ? 'include' : 'omit',
+    referrerPolicy: includeCredentials ? 'strict-origin-when-cross-origin' : 'no-referrer',
     redirect: 'follow',
     signal: controller.signal,
   });
 
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} while fetching video`);
+  }
+
+  if (response.url && !isSafeFetchTarget(response.url, allowPrivateNetwork)) {
+    controller.abort();
+    throw new Error('Blocked redirect to unsafe or private network url.');
   }
 
   const contentType = response.headers.get('content-type');
@@ -298,10 +305,16 @@ chrome.runtime.onMessage.addListener(
 
     switch (rawMessage.type) {
       case 'OFFSCREEN_CONVERT_VIDEO_URL': {
-        const { jobId, videoUrl, includeCredentials, options } = rawMessage;
+        const { jobId, videoUrl, includeCredentials, allowPrivateNetwork, options } = rawMessage;
         void runConversionJob(
           jobId,
-          () => fetchVideoBlob(jobId, videoUrl, Boolean(includeCredentials)),
+          () =>
+            fetchVideoBlob(
+              jobId,
+              videoUrl,
+              Boolean(includeCredentials),
+              Boolean(allowPrivateNetwork)
+            ),
           options
         );
         return false;
@@ -387,10 +400,14 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'OFFSCREEN_CONVERT_IMAGE_URL': {
-        const { requestId, imageUrl, includeCredentials, format } = rawMessage;
+        const { requestId, imageUrl, includeCredentials, allowPrivateNetwork, format } = rawMessage;
         void (async () => {
           try {
-            const blob = await fetchImageBlob(imageUrl, Boolean(includeCredentials));
+            const blob = await fetchImageBlob(
+              imageUrl,
+              Boolean(includeCredentials),
+              Boolean(allowPrivateNetwork)
+            );
             const res = await convertImageBlobToFormat(blob, format ?? 'png');
             sendToBackground({
               type: 'OFFSCREEN_IMAGE_RESULT',
@@ -459,10 +476,15 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'OFFSCREEN_CAPTURE_VIDEO_FRAME': {
-        const { requestId, videoUrl, includeCredentials, timeSec } = rawMessage;
+        const { requestId, videoUrl, includeCredentials, allowPrivateNetwork, timeSec } = rawMessage;
         void (async () => {
           try {
-            const videoBlob = await fetchVideoBlob(requestId, videoUrl, Boolean(includeCredentials));
+            const videoBlob = await fetchVideoBlob(
+              requestId,
+              videoUrl,
+              Boolean(includeCredentials),
+              Boolean(allowPrivateNetwork)
+            );
             const res = await captureVideoFrameBlobToPng(videoBlob, Number(timeSec) || 0);
             sendToBackground({
               type: 'OFFSCREEN_IMAGE_RESULT',

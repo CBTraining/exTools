@@ -4,8 +4,11 @@ import {
   isAllowedVideoContentType,
   isBackgroundSender,
   isExtensionOwnedBlobUrl,
+  isLocalPageOrigin,
   isOffscreenSender,
   isPopupSender,
+  isPrivateOrLocalHostname,
+  isSafeFetchTarget,
   isSafeHttpVideoUrl,
   isSameOriginUrl,
 } from '../src/shared/security.js';
@@ -196,5 +199,63 @@ describe('Filename & options sanitization', () => {
     expect(settings.gifDefaults.dither).toBe(true);
     expect(settings.gifDefaults.maxDurationSec).toBe(0);
     expect(settings.gifDefaults.sizeCapMb).toBe(500);
+  });
+});
+
+describe('Private-network SSRF protection', () => {
+  it('blocks loopback, RFC1918, link-local, metadata, and private IPv6 hosts from public pages', () => {
+    const blockedHosts = [
+      'localhost',
+      'sub.localhost',
+      'printer.local',
+      'api.internal',
+      '127.0.0.1',
+      '127.255.0.1',
+      '10.0.0.1',
+      '172.16.0.1',
+      '172.31.255.254',
+      '192.168.1.1',
+      '169.254.169.254',
+      '100.64.0.1',
+      '0.0.0.0',
+      '[::1]',
+      '[fe80::1]',
+      '[fc00::1]',
+      '[fd12:3456::1]',
+      '[::ffff:127.0.0.1]',
+      '[::ffff:7f00:1]',
+      '[::ffff:c0a8:101]',
+    ];
+
+    for (const host of blockedHosts) {
+      expect(isPrivateOrLocalHostname(host)).toBe(true);
+      expect(isSafeFetchTarget(`http://${host}/secret.png`, false)).toBe(false);
+    }
+
+    // Public hosts pass
+    expect(isPrivateOrLocalHostname('cdn.example.com')).toBe(false);
+    expect(isPrivateOrLocalHostname('8.8.8.8')).toBe(false);
+    expect(isPrivateOrLocalHostname('172.32.0.1')).toBe(false);
+    expect(isSafeFetchTarget('https://cdn.example.com/clip.mp4', false)).toBe(true);
+  });
+
+  it('permits local fetches only when the originating page itself is local', () => {
+    expect(isLocalPageOrigin('http://127.0.0.1:8080/index.html')).toBe(true);
+    expect(isLocalPageOrigin('http://localhost:3000/app')).toBe(true);
+    expect(isLocalPageOrigin('file:///tmp/demo.html')).toBe(true);
+    expect(isLocalPageOrigin('https://public.example.com/page')).toBe(false);
+
+    expect(
+      isSafeFetchTarget(
+        'http://127.0.0.1:8080/video.mp4',
+        isLocalPageOrigin('http://127.0.0.1:8080/index.html')
+      )
+    ).toBe(true);
+    expect(
+      isSafeFetchTarget(
+        'http://127.0.0.1:8080/video.mp4',
+        isLocalPageOrigin('https://public.example.com/index.html')
+      )
+    ).toBe(false);
   });
 });

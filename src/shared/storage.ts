@@ -251,15 +251,19 @@ export async function getRecentColors(): Promise<RecentColorRecord[]> {
 }
 
 export async function addRecentColor(record: RecentColorRecord): Promise<RecentColorRecord[]> {
-  const normalizedHex = record.hex.trim().toLowerCase();
+  const normalizedHex = String(record.hex || '').trim().toLowerCase();
   if (!/^#[0-9a-f]{6}$/i.test(normalizedHex)) {
     return await getRecentColors();
   }
+  const rawRgb = String(record.rgb || '').trim();
+  const safeRgb = /^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/i.test(rawRgb)
+    ? rawRgb
+    : '';
   const existing = await getRecentColors();
   const nextRecord: RecentColorRecord = {
     hex: normalizedHex,
-    rgb: record.rgb.trim(),
-    createdAt: record.createdAt || Date.now(),
+    rgb: safeRgb,
+    createdAt: Number.isFinite(record.createdAt) ? record.createdAt : Date.now(),
   };
   const updated = [
     nextRecord,

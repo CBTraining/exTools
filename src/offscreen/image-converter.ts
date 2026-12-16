@@ -1,6 +1,6 @@
 import {
   isAllowedImageContentType,
-  isSafeHttpUrl,
+  isSafeFetchTarget,
   MAX_FETCH_IMAGE_BYTES,
 } from '../shared/security.js';
 import { formatBytes } from '../shared/storage.js';
@@ -118,6 +118,7 @@ async function decodeToCanvas(
   try {
     const img = new Image();
     img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
       img.onerror = () => reject(new Error('Could not decode image data'));
@@ -193,22 +194,28 @@ export async function convertImageBlobToPng(blob: Blob): Promise<ConvertedPngRes
 }
 
 /**
- * Fetches an http(s) image safely with scoped credentials, MIME checks, and a 50 mb ceiling.
+ * Fetches an http(s) image safely with scoped credentials, SSRF redirect checks,
+ * no-referrer privacy, MIME checks, and a 50 mb ceiling.
  */
 export async function fetchImageBlob(
   imageUrl: string,
-  includeCredentials: boolean
+  includeCredentials: boolean,
+  allowPrivateNetwork = false
 ): Promise<Blob> {
-  if (!isSafeHttpUrl(imageUrl)) {
-    throw new Error('Unsupported image url protocol');
+  if (!isSafeFetchTarget(imageUrl, allowPrivateNetwork)) {
+    throw new Error('Blocked unsafe or private network image url');
   }
 
   const resp = await fetch(imageUrl, {
     credentials: includeCredentials ? 'include' : 'omit',
+    referrerPolicy: includeCredentials ? 'strict-origin-when-cross-origin' : 'no-referrer',
     redirect: 'follow',
   });
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} while fetching image`);
+  }
+  if (resp.url && !isSafeFetchTarget(resp.url, allowPrivateNetwork)) {
+    throw new Error('Blocked redirect to unsafe or private network url');
   }
 
   const contentType = resp.headers.get('content-type');

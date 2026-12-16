@@ -134,3 +134,41 @@ describe('Settings, filenames & color formatting', () => {
     expect(hexToRgbString('#2dd4bf')).toBe('rgb(45, 212, 191)');
   });
 });
+
+describe('Sparse delta quantization optimization', () => {
+  it('indexes only changed pixels and marks all unchanged pixels transparent', async () => {
+    const { quantizeAndIndexFrame } = await import('../src/offscreen/frame-diff.js');
+    const width = 40;
+    const height = 40;
+    const pixelCount = width * height;
+    const rgba = new Uint8Array(pixelCount * 4);
+    const mask = new Uint8Array(pixelCount);
+
+    // Only 10% of pixels changed -> exercises the fast sparse applyPalette path
+    for (let p = 0; p < pixelCount; p++) {
+      const idx = p * 4;
+      if (p < 160) {
+        mask[p] = 1;
+        rgba[idx] = 163;
+        rgba[idx + 1] = 230;
+        rgba[idx + 2] = 53;
+        rgba[idx + 3] = 255;
+      } else {
+        rgba[idx] = 20;
+        rgba[idx + 1] = 20;
+        rgba[idx + 2] = 20;
+        rgba[idx + 3] = 255;
+      }
+    }
+
+    const res = quantizeAndIndexFrame(rgba, width, height, 64, false, mask);
+    expect(res.transparent).toBe(true);
+    for (let p = 0; p < pixelCount; p++) {
+      if (p < 160) {
+        expect(res.indexed[p]).not.toBe(res.transparentIndex);
+      } else {
+        expect(res.indexed[p]).toBe(res.transparentIndex);
+      }
+    }
+  });
+});

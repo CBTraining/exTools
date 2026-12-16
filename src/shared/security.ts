@@ -57,6 +57,9 @@ export function isBackgroundSender(
   );
 }
 
+export const MAX_CONCURRENT_GIF_JOBS = 2;
+export const MAX_PENDING_MODALS = 20;
+
 /**
  * Only allows http: or https: URLs for offscreen fetch (blocks file:, chrome:, javascript:, data:).
  */
@@ -71,6 +74,90 @@ export function isSafeHttpVideoUrl(url?: string): url is string {
 }
 
 export const isSafeHttpUrl = isSafeHttpVideoUrl;
+
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
+  return false;
+}
+
+/**
+ * Detects loopback, link-local, RFC1918 private IPs, and local-network hostnames
+ * to defend against public webpages triggering SSRF fetches to local services.
+ */
+export function isPrivateOrLocalHostname(rawHostname: string): boolean {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (isPrivateIpv4(host)) return true;
+
+  // IPv6 loopback, unspecified, link-local, unique-local, and IPv4-mapped addresses
+  if (host.includes(':')) {
+    if (host === '::1' || host === '::' || host === '0:0:0:0:0:0:0:1') return true;
+    if (/^(fe[89ab]|fc|fd)/i.test(host)) return true;
+    if (host.startsWith('::ffff:')) {
+      const mapped = host.slice(7);
+      if (isPrivateIpv4(mapped)) return true;
+      // Hex form e.g. ::ffff:7f00:1 or ::ffff:c0a8:101
+      const hexParts = mapped.split(':');
+      if (hexParts.length === 2 && /^[0-9a-f]{1,4}$/i.test(hexParts[0]) && /^[0-9a-f]{1,4}$/i.test(hexParts[1])) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+        if (isPrivateIpv4(ipv4)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when the originating page itself is served from a local or private host.
+ */
+export function isLocalPageOrigin(pageUrl?: string): boolean {
+  if (!pageUrl) return false;
+  try {
+    const parsed = new URL(pageUrl);
+    if (parsed.protocol === 'file:') return true;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return isPrivateOrLocalHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verifies a fetch target is http(s) and blocks private/loopback targets unless
+ * `allowPrivateNetwork` is explicitly permitted (when the originating page itself is local).
+ */
+export function isSafeFetchTarget(
+  url?: string,
+  allowPrivateNetwork = false
+): url is string {
+  if (!isSafeHttpUrl(url)) return false;
+  if (allowPrivateNetwork) return true;
+  try {
+    const parsed = new URL(url);
+    return !isPrivateOrLocalHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Verifies that a download URL is strictly a blob URL minted by our own extension origin.

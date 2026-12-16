@@ -247,27 +247,22 @@ chrome.runtime.onMessage.addListener(
         return true;
       }
 
-      case 'GET_ACTIVE_IMAGE_SHELF': {
+      case 'GET_CONTENT_BOOTSTRAP': {
         if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
-          sendResponse({ state: { items: [], activeToken: null } });
-          return false;
-        }
-        void imageShelfManager
-          .getActiveShelfState()
-          .then((state) => sendResponse({ state }));
-        return true;
-      }
-
-      case 'GET_DROP_ZONE_CONFIG': {
-        if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
-          sendResponse({ enabled: false, imageCompressCapMb: 10 });
-          return false;
-        }
-        void getSettings().then((s) =>
           sendResponse({
-            enabled: s.enableVideoDropZone,
-            imageCompressCapMb: s.imageShelf.compressCapMb,
-          })
+            state: { items: [], activeToken: null },
+            dropZoneEnabled: false,
+            imageCompressCapMb: 10,
+          });
+          return false;
+        }
+        void Promise.all([imageShelfManager.getActiveShelfState(), getSettings()]).then(
+          ([state, settings]) =>
+            sendResponse({
+              state,
+              dropZoneEnabled: settings.enableVideoDropZone,
+              imageCompressCapMb: settings.imageShelf.compressCapMb,
+            })
         );
         return true;
       }

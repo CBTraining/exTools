@@ -139,13 +139,68 @@ export function quantizeAndIndexFrame(
 
   // Reserve 1 slot for the transparent index (up to 255 opaque colors + 1 transparent = 256)
   const opaqueLimit = Math.max(15, Math.min(255, clampedColors - 1));
+  const pixelCount = changedMask.length;
+
+  let changedCount = 0;
+  for (let p = 0; p < pixelCount; p++) {
+    if (changedMask[p] !== 0) changedCount++;
+  }
+
+  if (changedCount === 0) {
+    const indexed = new Uint8Array(pixelCount);
+    indexed.fill(1);
+    return {
+      indexed,
+      palette: [[0, 0, 0], [0, 0, 0]],
+      transparent: true,
+      transparentIndex: 1,
+    };
+  }
+
+  // Fast sparse path: when <75% of pixels changed, run nearest-color palette matching
+  // ONLY on changed pixels instead of wasting CPU matching unchanged transparent pixels.
+  if (changedCount < pixelCount * 0.75) {
+    const changedRgba = new Uint8Array(changedCount * 4);
+    let outIdx = 0;
+    for (let p = 0; p < pixelCount; p++) {
+      if (changedMask[p] === 0) continue;
+      const inIdx = p << 2;
+      changedRgba[outIdx++] = workingRgba[inIdx];
+      changedRgba[outIdx++] = workingRgba[inIdx + 1];
+      changedRgba[outIdx++] = workingRgba[inIdx + 2];
+      changedRgba[outIdx++] = 255;
+    }
+
+    const sample = buildQuantizeSample(changedRgba, null);
+    const basePalette = quantize(sample, opaqueLimit, { format: 'rgb565' });
+    const transparentIndex = basePalette.length;
+    const palette: PaletteColor[] = [...basePalette, [0, 0, 0]];
+
+    const changedIndexed = applyPalette(changedRgba, basePalette, 'rgb565');
+    const indexed = new Uint8Array(pixelCount);
+    indexed.fill(transparentIndex);
+
+    let c = 0;
+    for (let p = 0; p < pixelCount; p++) {
+      if (changedMask[p] !== 0) {
+        indexed[p] = changedIndexed[c++];
+      }
+    }
+
+    return {
+      indexed,
+      palette,
+      transparent: true,
+      transparentIndex,
+    };
+  }
+
   const sample = buildQuantizeSample(workingRgba, changedMask);
   const basePalette = quantize(sample, opaqueLimit, { format: 'rgb565' });
   const transparentIndex = basePalette.length;
   const palette: PaletteColor[] = [...basePalette, [0, 0, 0]];
 
   const indexed = applyPalette(workingRgba, basePalette, 'rgb565');
-  const pixelCount = changedMask.length;
   for (let p = 0; p < pixelCount; p++) {
     if (changedMask[p] === 0) {
       indexed[p] = transparentIndex;

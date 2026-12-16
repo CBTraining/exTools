@@ -6,9 +6,10 @@ import type {
 } from '../shared/messages.js';
 import {
   isExtensionOwnedBlobUrl,
-  isSafeHttpUrl,
-  isSafeHttpVideoUrl,
+  isLocalPageOrigin,
+  isSafeFetchTarget,
   isSameOriginUrl,
+  MAX_INPAGE_BASE64_CHARS,
 } from '../shared/security.js';
 import {
   deriveJpgFilename,
@@ -512,7 +513,8 @@ export class ImageShelfManager {
       }
     }
 
-    if (!isSafeHttpUrl(imageUrl)) return;
+    const allowPrivateNetwork = isLocalPageOrigin(pageUrl);
+    if (!isSafeFetchTarget(imageUrl, allowPrivateNetwork)) return;
 
     const requestId = generateToken('img');
     const res = await this.callOffscreenImage(requestId, {
@@ -520,6 +522,7 @@ export class ImageShelfManager {
       requestId,
       imageUrl,
       includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+      allowPrivateNetwork,
       format: 'png',
     });
 
@@ -554,11 +557,23 @@ export class ImageShelfManager {
     });
 
     let res: ImageOffscreenResult;
+    const allowPrivateNetwork = isLocalPageOrigin(pageUrl);
     if (imageUrl.startsWith('data:image/')) {
       const comma = imageUrl.indexOf(',');
       if (comma <= 0) return;
       const mime = imageUrl.slice(5, comma).split(';')[0] || 'image/png';
       const base64Data = imageUrl.slice(comma + 1);
+      if (base64Data.length > MAX_INPAGE_BASE64_CHARS) {
+        this.notifyToast(tabId, {
+          jobId: toastId,
+          category: 'image',
+          phase: 'error',
+          percent: 0,
+          label: 'Image is too large',
+          error: 'Image exceeds the safe size limit.',
+        });
+        return;
+      }
       const requestId = generateToken('imgfmt');
       res = await this.callOffscreenImage(requestId, {
         type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
@@ -567,13 +582,14 @@ export class ImageShelfManager {
         base64Data,
         format,
       });
-    } else if (isSafeHttpUrl(imageUrl)) {
+    } else if (isSafeFetchTarget(imageUrl, allowPrivateNetwork)) {
       const requestId = generateToken('imgfmt');
       res = await this.callOffscreenImage(requestId, {
         type: 'OFFSCREEN_CONVERT_IMAGE_URL',
         requestId,
         imageUrl,
         includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+        allowPrivateNetwork,
         format,
       });
     } else {
@@ -583,7 +599,7 @@ export class ImageShelfManager {
         phase: 'error',
         percent: 0,
         label: 'Could not save image',
-        error: 'Unsupported image url protocol.',
+        error: 'Blocked unsafe or private network image url.',
       });
       return;
     }
@@ -676,7 +692,8 @@ export class ImageShelfManager {
 
     // Fallback for cross-origin tainted <video>: fetch & extract exact frame in offscreen document
     const videoUrl = captured?.srcUrl ?? fallbackSrc;
-    if (isSafeHttpVideoUrl(videoUrl)) {
+    const allowPrivateNetwork = isLocalPageOrigin(pageUrl);
+    if (isSafeFetchTarget(videoUrl, allowPrivateNetwork)) {
       this.notifyToast(tabId, {
         jobId: toastId,
         category: 'frame',
@@ -694,6 +711,7 @@ export class ImageShelfManager {
           requestId,
           videoUrl,
           includeCredentials: isSameOriginUrl(videoUrl, pageUrl),
+          allowPrivateNetwork,
           timeSec: captured?.currentTime ?? 0,
         },
         30000
@@ -741,97 +759,115 @@ export class ImageShelfManager {
     base64Data: string,
     filename: string
   ): Promise<void> {
-    const settings = await getSettings();
-    const toastId = generateToken('dropimg');
-    const capMb = Math.max(1, Math.min(50, Math.round(settings.imageShelf.compressCapMb || 10)));
-
-    this.notifyToast(tabId, {
-      jobId: toastId,
-      category: 'image',
-      phase: 'encoding',
-      percent: 35,
-      label:
-        mode === 'compress'
-          ? `Compressing image under ${capMb}mb...`
-          : 'Converting image to png...',
-      detail: filename,
-    });
-
-    const requestId = generateToken('dimg');
-    const res =
-      mode === 'compress'
-        ? await this.callOffscreenImage(requestId, {
-            type: 'OFFSCREEN_COMPRESS_IMAGE_BASE64',
-            requestId,
-            mimeType,
-            base64Data,
-            maxBytes: capMb * 1024 * 1024,
-          })
-        : await this.callOffscreenImage(requestId, {
-            type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
-            requestId,
-            mimeType,
-            base64Data,
-            format: 'png',
-          });
-
-    if (!res.ok || !res.pngBase64 || !res.bytes) {
+    if (typeof base64Data !== 'string' || base64Data.length === 0) return;
+    if (base64Data.length > MAX_INPAGE_BASE64_CHARS) {
       this.notifyToast(tabId, {
-        jobId: toastId,
+        jobId: generateToken('dropimg'),
         category: 'image',
         phase: 'error',
         percent: 0,
-        label: 'Image processing failed',
-        error: res.error || 'Could not decode dropped image.',
+        label: 'Dropped image is too large',
+        error: 'Image exceeds the 50 mb safe limit.',
       });
       return;
     }
+    if (!this.tryAcquireTabSlot(tabId)) return;
 
-    if (mode === 'png') {
-      const safeFilename = sanitizePngFilename(filename);
-      await this.activateGlobalShelf(tabId, res, safeFilename, false);
-      await this.downloadBase64File(res.pngBase64, 'image/png', safeFilename);
+    try {
+      const settings = await getSettings();
+      const toastId = generateToken('dropimg');
+      const capMb = Math.max(1, Math.min(50, Math.round(settings.imageShelf.compressCapMb || 10)));
+
+      this.notifyToast(tabId, {
+        jobId: toastId,
+        category: 'image',
+        phase: 'encoding',
+        percent: 35,
+        label:
+          mode === 'compress'
+            ? `Compressing image under ${capMb}mb...`
+            : 'Converting image to png...',
+        detail: filename,
+      });
+
+      const requestId = generateToken('dimg');
+      const res =
+        mode === 'compress'
+          ? await this.callOffscreenImage(requestId, {
+              type: 'OFFSCREEN_COMPRESS_IMAGE_BASE64',
+              requestId,
+              mimeType,
+              base64Data,
+              maxBytes: capMb * 1024 * 1024,
+            })
+          : await this.callOffscreenImage(requestId, {
+              type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
+              requestId,
+              mimeType,
+              base64Data,
+              format: 'png',
+            });
+
+      if (!res.ok || !res.pngBase64 || !res.bytes) {
+        this.notifyToast(tabId, {
+          jobId: toastId,
+          category: 'image',
+          phase: 'error',
+          percent: 0,
+          label: 'Image processing failed',
+          error: res.error || 'Could not decode dropped image.',
+        });
+        return;
+      }
+
+      if (mode === 'png') {
+        const safeFilename = sanitizePngFilename(filename);
+        await this.activateGlobalShelf(tabId, res, safeFilename, false);
+        await this.downloadBase64File(res.pngBase64, 'image/png', safeFilename);
+        this.notifyToast(tabId, {
+          jobId: toastId,
+          category: 'image',
+          phase: 'done',
+          percent: 100,
+          label: `Converted ${safeFilename}`,
+          detail: `${res.width ?? 0}×${res.height ?? 0} · ${formatBytes(res.bytes)} · saved & added to dock`,
+          outputBytes: res.bytes,
+          filename: safeFilename,
+        });
+        return;
+      }
+
+      const outExt = res.ext ?? 'jpg';
+      const outMime = res.mimeType ?? (outExt === 'webp' ? 'image/webp' : 'image/jpeg');
+      const stem = filename.replace(/\.[a-z0-9]{1,6}$/i, '');
+      const safeFilename = sanitizeImageFilename(`${stem}_under${capMb}mb`, outExt);
+      const saved = await this.downloadBase64File(res.pngBase64, outMime, safeFilename);
+      if (!saved) {
+        this.notifyToast(tabId, {
+          jobId: toastId,
+          category: 'image',
+          phase: 'error',
+          percent: 0,
+          label: 'Download failed',
+          error: 'Could not save compressed image.',
+        });
+        return;
+      }
+
+      const origNote = res.originalBytes ? `${formatBytes(res.originalBytes)} → ` : '';
       this.notifyToast(tabId, {
         jobId: toastId,
         category: 'image',
         phase: 'done',
         percent: 100,
-        label: `Converted ${safeFilename}`,
-        detail: `${res.width ?? 0}×${res.height ?? 0} · ${formatBytes(res.bytes)} · saved & added to dock`,
+        label: `Compressed ${safeFilename}`,
+        detail: `${origNote}${formatBytes(res.bytes)} · ${res.width ?? 0}×${res.height ?? 0}`,
         outputBytes: res.bytes,
         filename: safeFilename,
       });
-      return;
+    } finally {
+      this.releaseTabSlot(tabId);
     }
-
-    const outExt = res.ext ?? 'jpg';
-    const outMime = res.mimeType ?? (outExt === 'webp' ? 'image/webp' : 'image/jpeg');
-    const stem = filename.replace(/\.[a-z0-9]{1,6}$/i, '');
-    const safeFilename = sanitizeImageFilename(`${stem}_under${capMb}mb`, outExt);
-    const saved = await this.downloadBase64File(res.pngBase64, outMime, safeFilename);
-    if (!saved) {
-      this.notifyToast(tabId, {
-        jobId: toastId,
-        category: 'image',
-        phase: 'error',
-        percent: 0,
-        label: 'Download failed',
-        error: 'Could not save compressed image.',
-      });
-      return;
-    }
-
-    const origNote = res.originalBytes ? `${formatBytes(res.originalBytes)} → ` : '';
-    this.notifyToast(tabId, {
-      jobId: toastId,
-      category: 'image',
-      phase: 'done',
-      percent: 100,
-      label: `Compressed ${safeFilename}`,
-      detail: `${origNote}${formatBytes(res.bytes)} · ${res.width ?? 0}×${res.height ?? 0}`,
-      outputBytes: res.bytes,
-      filename: safeFilename,
-    });
   }
 
   /**
@@ -845,7 +881,8 @@ export class ImageShelfManager {
   ): Promise<void> {
     const settings = await getSettings();
     if (!settings.imageShelf.enabled) return;
-    if (!isSafeHttpUrl(imageUrl)) return;
+    const allowPrivateNetwork = isLocalPageOrigin(pageUrl);
+    if (!isSafeFetchTarget(imageUrl, allowPrivateNetwork)) return;
     if (!this.tryAcquireTabSlot(tabId)) return;
 
     try {
@@ -855,6 +892,7 @@ export class ImageShelfManager {
         requestId,
         imageUrl,
         includeCredentials: isSameOriginUrl(imageUrl, pageUrl),
+        allowPrivateNetwork,
         format: 'png',
       });
 
@@ -875,6 +913,9 @@ export class ImageShelfManager {
     suggestedFilename?: string,
     writeToClipboard = false
   ): Promise<void> {
+    if (typeof base64Data !== 'string' || base64Data.length === 0 || base64Data.length > MAX_INPAGE_BASE64_CHARS) {
+      return;
+    }
     const settings = await getSettings();
     if (!writeToClipboard && !settings.imageShelf.enabled) return;
     if (!writeToClipboard && !this.tryAcquireTabSlot(tabId)) return;

@@ -49,6 +49,8 @@ function copyStaticAssets() {
 
 const commonOptions = {
   bundle: true,
+  minify: !isWatch,
+  treeShaking: true,
   sourcemap: false,
   target: ['chrome120'],
   logLevel: 'info',

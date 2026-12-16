@@ -61,10 +61,7 @@ export type BackgroundMessage =
       type: 'CLEAR_ALL_IMAGE_SHELF';
     }
   | {
-      type: 'GET_ACTIVE_IMAGE_SHELF';
-    }
-  | {
-      type: 'GET_DROP_ZONE_CONFIG';
+      type: 'GET_CONTENT_BOOTSTRAP';
     }
   | {
       type: 'COLOR_PICKED';
@@ -173,6 +170,7 @@ export type OffscreenMessage =
       jobId: string;
       videoUrl: string;
       includeCredentials: boolean;
+      allowPrivateNetwork?: boolean;
       options: GifConversionOptions;
     }
   | {
@@ -203,6 +201,7 @@ export type OffscreenMessage =
       requestId: string;
       imageUrl: string;
       includeCredentials: boolean;
+      allowPrivateNetwork?: boolean;
       format?: 'png' | 'jpg';
     }
   | {
@@ -224,6 +223,7 @@ export type OffscreenMessage =
       requestId: string;
       videoUrl: string;
       includeCredentials: boolean;
+      allowPrivateNetwork?: boolean;
       timeSec: number;
     }
   | {
