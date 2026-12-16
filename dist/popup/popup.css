@@ -1,13 +1,5 @@
-@font-face {
-  font-family: "Quicksand";
-  font-style: normal;
-  font-weight: 300 700;
-  font-display: swap;
-  src: url("../fonts/quicksand-latin.woff2") format("woff2");
-}
-
 :root {
-  --font-sans: "Quicksand", system-ui, -apple-system, sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --bg-surface: rgba(0, 0, 0, 0.9);
   --bg-card: rgba(255, 255, 255, 0.045);
   --bg-row: rgba(255, 255, 255, 0.035);

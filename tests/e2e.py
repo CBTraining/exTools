@@ -169,16 +169,9 @@ def run_e2e():
                 }"""
             )
             assert design_ok["ok"], f"Design check failed: {design_ok}"
-            quicksand_loaded = popup.evaluate(
-                """async () => {
-                  await document.fonts.ready;
-                  return Array.from(document.fonts).some(
-                    f => f.family.replace(/['"]/g, '') === 'Quicksand' && f.status === 'loaded'
-                  );
-                }"""
-            )
-            assert quicksand_loaded, "Quicksand font failed to load in popup!"
-            print("[E2E] Popup design invariants & local Quicksand font verified!")
+            popup_font = popup.evaluate("() => getComputedStyle(document.body).fontFamily")
+            assert "system-ui" in popup_font, f"Expected system-ui font, got: {popup_font}"
+            print(f"[E2E] Popup design invariants & native system font verified ({popup_font})!")
 
             # Update size cap to 15mb and verify dynamic menu label updates
             popup.fill("#sizeCapMb", "15")
@@ -446,16 +439,7 @@ def run_e2e():
                 }"""
             )
             assert dock_state["exists"] and dock_state["closedShadow"], f"Dock check failed: {dock_state}"
-            page_font_loaded = page.evaluate(
-                """async () => {
-                  await document.fonts.ready;
-                  return Array.from(document.fonts).some(
-                    f => f.family.replace(/['"]/g, '') === 'exToolsQuicksand' && f.status === 'loaded'
-                  );
-                }"""
-            )
-            assert page_font_loaded, "exToolsQuicksand FontFace failed to load on webpage!"
-            print(f"[E2E] Top-right draggable PNG dock & local Quicksand FontFace verified: {dock_state}")
+            print(f"[E2E] Top-right draggable PNG dock verified (closed Shadow DOM): {dock_state}")
 
             # 6) Open a second tab and verify the PNG dock persists across tabs!
             page2 = context.new_page()

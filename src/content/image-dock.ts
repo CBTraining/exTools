@@ -1,6 +1,6 @@
 import { formatBytes } from '../shared/storage.js';
+import { SYSTEM_FONT_FAMILY } from '../shared/theme.js';
 import type { ImageShelfPayload } from '../shared/types.js';
-import { ensureQuicksandLoaded, EXTOOLS_FONT_FAMILY } from './font-loader.js';
 
 const DOCK_HOST_ID = 'extools-image-dock-host';
 
@@ -11,7 +11,7 @@ const DOCK_STYLES = `
     top: 18px;
     right: 18px;
     z-index: 2147483647;
-    font-family: ${EXTOOLS_FONT_FAMILY};
+    font-family: ${SYSTEM_FONT_FAMILY};
     -webkit-font-smoothing: antialiased;
     pointer-events: none;
   }
@@ -362,7 +362,6 @@ export class ImageDockManager {
     }
 
     this.cleanupLocalDom();
-    ensureQuicksandLoaded();
 
     const pngBlob = base64ToPngBlob(payload.pngBase64);
     const pngFile = new File([pngBlob], payload.filename, { type: 'image/png' });

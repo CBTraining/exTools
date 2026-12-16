@@ -1,5 +1,5 @@
 import { MAX_FETCH_VIDEO_BYTES } from '../shared/security.js';
-import { ensureQuicksandLoaded, EXTOOLS_FONT_FAMILY } from './font-loader.js';
+import { SYSTEM_FONT_FAMILY } from '../shared/theme.js';
 
 const DROP_HOST_ID = 'extools-video-drop-host';
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|ogv|ogg|mkv|avi)$/i;
@@ -12,7 +12,7 @@ const DROP_STYLES = `
     bottom: 26px;
     transform: translateX(-50%);
     z-index: 2147483647;
-    font-family: ${EXTOOLS_FONT_FAMILY};
+    font-family: ${SYSTEM_FONT_FAMILY};
     -webkit-font-smoothing: antialiased;
     pointer-events: none;
   }
@@ -245,7 +245,6 @@ export class VideoDropZoneManager {
     }
 
     this.removeImmediate();
-    ensureQuicksandLoaded();
 
     const host = document.createElement('div');
     host.id = DROP_HOST_ID;

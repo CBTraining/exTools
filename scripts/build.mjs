@@ -11,7 +11,6 @@ const isWatch = process.argv.includes('--watch');
 function copyStaticAssets() {
   fs.mkdirSync(distDir, { recursive: true });
   fs.mkdirSync(path.join(distDir, 'icons'), { recursive: true });
-  fs.mkdirSync(path.join(distDir, 'fonts'), { recursive: true });
   fs.mkdirSync(path.join(distDir, 'offscreen'), { recursive: true });
   fs.mkdirSync(path.join(distDir, 'popup'), { recursive: true });
 
@@ -19,18 +18,6 @@ function copyStaticAssets() {
     path.join(rootDir, 'manifest.json'),
     path.join(distDir, 'manifest.json')
   );
-
-  // Copy local Quicksand variable font for popup
-  const quicksandSrc = path.join(
-    rootDir,
-    'node_modules/@fontsource-variable/quicksand/files/quicksand-latin-wght-normal.woff2'
-  );
-  if (fs.existsSync(quicksandSrc)) {
-    fs.copyFileSync(
-      quicksandSrc,
-      path.join(distDir, 'fonts', 'quicksand-latin.woff2')
-    );
-  }
 
   // Copy icons
   const iconsDir = path.join(rootDir, 'icons');
@@ -65,9 +52,6 @@ const commonOptions = {
   sourcemap: false,
   target: ['chrome120'],
   logLevel: 'info',
-  loader: {
-    '.woff2': 'binary',
-  },
   define: {
     'process.env.NODE_ENV': '"production"',
   },

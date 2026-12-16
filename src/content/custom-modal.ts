@@ -5,7 +5,7 @@ import type {
   GifConversionOptions,
   VideoTargetMetadata,
 } from '../shared/types.js';
-import { ensureQuicksandLoaded, EXTOOLS_FONT_FAMILY } from './font-loader.js';
+import { SYSTEM_FONT_FAMILY } from '../shared/theme.js';
 
 const MODAL_HOST_ID = 'extools-custom-modal-host';
 
@@ -15,7 +15,7 @@ const MODAL_STYLES = `
     position: fixed;
     inset: 0;
     z-index: 2147483647;
-    font-family: ${EXTOOLS_FONT_FAMILY};
+    font-family: ${SYSTEM_FONT_FAMILY};
     -webkit-font-smoothing: antialiased;
   }
 
@@ -465,7 +465,6 @@ export class CustomGifModal {
     onSubmit: (options: GifConversionOptions) => void
   ): void {
     this.close();
-    ensureQuicksandLoaded();
 
     const host = document.createElement('div');
     host.id = MODAL_HOST_ID;
