@@ -1,7 +1,7 @@
 {
   "name": "extools",
   "version": "1.2.0",
-  "description": "exTools — minimal local Chrome extension for right-click & drag-and-drop media and web tools.",
+  "description": "exTools: minimal local Chrome extension for right-click and drag-and-drop media and web tools.",
   "private": true,
   "type": "module",
   "scripts": {

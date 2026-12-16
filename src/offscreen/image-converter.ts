@@ -488,9 +488,16 @@ export async function captureVideoFrameBlobToPng(
     const clampedTime = safeDur > 0 ? Math.max(0, Math.min(Math.max(0, safeDur - 0.02), timeSec)) : 0;
     if (Math.abs(video.currentTime - clampedTime) > 0.02) {
       await new Promise<void>((resolve) => {
-        const done = () => resolve();
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(seekTimer);
+          video.removeEventListener('seeked', done);
+          resolve();
+        };
+        const seekTimer = window.setTimeout(done, 4000);
         video.addEventListener('seeked', done, { once: true });
-        window.setTimeout(done, 4000);
         video.currentTime = clampedTime;
       });
     }

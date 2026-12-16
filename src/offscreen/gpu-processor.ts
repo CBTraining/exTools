@@ -127,13 +127,23 @@ function createWebGL2Extractor(
     failIfMajorPerformanceCaveat: true,
   });
 
-  if (!gl) return null;
+  if (!gl) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return null;
+  }
+
+  const releaseCanvasAndContext = () => {
+    const loseCtx = gl.getExtension('WEBGL_lose_context');
+    loseCtx?.loseContext();
+    canvas.width = 0;
+    canvas.height = 0;
+  };
 
   const { renderer, isSoftware } = detectGpuRenderer(gl);
   if (isSoftware) {
     // Avoid WebGL overhead on software rasterizers; Canvas2D CPU is faster there
-    const loseCtx = gl.getExtension('WEBGL_lose_context');
-    loseCtx?.loseContext();
+    releaseCanvasAndContext();
     return null;
   }
 
@@ -142,6 +152,7 @@ function createWebGL2Extractor(
   if (!vs || !fs) {
     if (vs) gl.deleteShader(vs);
     if (fs) gl.deleteShader(fs);
+    releaseCanvasAndContext();
     return null;
   }
 
@@ -149,6 +160,7 @@ function createWebGL2Extractor(
   if (!program) {
     gl.deleteShader(vs);
     gl.deleteShader(fs);
+    releaseCanvasAndContext();
     return null;
   }
 
@@ -160,6 +172,7 @@ function createWebGL2Extractor(
 
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     gl.deleteProgram(program);
+    releaseCanvasAndContext();
     return null;
   }
 
@@ -167,7 +180,11 @@ function createWebGL2Extractor(
   const vao = gl.createVertexArray();
   const texture = gl.createTexture();
   if (!quadBuffer || !vao || !texture) {
+    if (texture) gl.deleteTexture(texture);
+    if (quadBuffer) gl.deleteBuffer(quadBuffer);
+    if (vao) gl.deleteVertexArray(vao);
     gl.deleteProgram(program);
+    releaseCanvasAndContext();
     return null;
   }
 
@@ -210,6 +227,7 @@ function createWebGL2Extractor(
   gl.uniform1f(gl.getUniformLocation(program, 'u_ditherStrength'), ditherStrength);
 
   const byteLen = outWidth * outHeight * 4;
+  let disposed = false;
 
   return {
     capabilities: {
@@ -230,12 +248,13 @@ function createWebGL2Extractor(
       return pixels;
     },
     dispose(): void {
+      if (disposed) return;
+      disposed = true;
       gl.deleteTexture(texture);
       gl.deleteBuffer(quadBuffer);
       gl.deleteVertexArray(vao);
       gl.deleteProgram(program);
-      const loseCtx = gl.getExtension('WEBGL_lose_context');
-      loseCtx?.loseContext();
+      releaseCanvasAndContext();
     },
   };
 }

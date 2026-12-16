@@ -196,7 +196,7 @@
       this.closePrompt();
       const Ctor = getEyeDropperCtor();
       if (!Ctor) {
-        this.onError("EyeDropper is not supported on this browser version.");
+        this.onError("Color picker is not supported in this browser.");
         return;
       }
       try {
@@ -1602,7 +1602,11 @@
     itemCount = 0;
     dismissing = false;
     wheelResetTimer = null;
+    closeTimer = null;
     onPageHideBound;
+    dispose() {
+      this.cleanupLocalDom();
+    }
     show(state, writeToClipboard) {
       const items = state.items ?? [];
       if (items.length === 0) {
@@ -1917,7 +1921,7 @@
         card.style.transform = "";
         card.style.opacity = "";
         card.classList.add("closing");
-        window.setTimeout(() => this.cleanupLocalDom(), 210);
+        this.closeTimer = window.setTimeout(() => this.cleanupLocalDom(), 210);
       } else {
         this.cleanupLocalDom();
       }
@@ -1934,7 +1938,7 @@
         card.style.transform = "";
         card.style.opacity = "";
         card.classList.add(direction === "up" ? "closing-up" : "closing");
-        window.setTimeout(() => {
+        this.closeTimer = window.setTimeout(() => {
           this.cleanupLocalDom();
         }, 210);
       } else {
@@ -1943,6 +1947,10 @@
     }
     cleanupLocalDom() {
       window.removeEventListener("pagehide", this.onPageHideBound);
+      if (this.closeTimer !== null) {
+        window.clearTimeout(this.closeTimer);
+        this.closeTimer = null;
+      }
       if (this.wheelResetTimer !== null) {
         window.clearTimeout(this.wheelResetTimer);
         this.wheelResetTimer = null;
@@ -2262,6 +2270,7 @@
     stackEl = null;
     toastEls = /* @__PURE__ */ new Map();
     dismissTimers = /* @__PURE__ */ new Map();
+    removeTimers = /* @__PURE__ */ new Map();
     ensureHost() {
       if (this.stackEl && document.getElementById(HOST_ID)) {
         return this.stackEl;
@@ -2384,10 +2393,16 @@
         window.clearTimeout(timer);
         this.dismissTimers.delete(jobId);
       }
+      const existingRemove = this.removeTimers.get(jobId);
+      if (existingRemove !== void 0) {
+        window.clearTimeout(existingRemove);
+        this.removeTimers.delete(jobId);
+      }
       const toast = this.toastEls.get(jobId);
       if (toast) {
         toast.classList.add("closing");
-        window.setTimeout(() => {
+        const removeTimer = window.setTimeout(() => {
+          this.removeTimers.delete(jobId);
           toast.remove();
           this.toastEls.delete(jobId);
           if (this.toastEls.size === 0 && this.shadowRoot) {
@@ -2397,7 +2412,23 @@
             this.stackEl = null;
           }
         }, 190);
+        this.removeTimers.set(jobId, removeTimer);
       }
+    }
+    dismissAll() {
+      for (const timer of this.dismissTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      this.dismissTimers.clear();
+      for (const timer of this.removeTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      this.removeTimers.clear();
+      this.toastEls.clear();
+      const host = document.getElementById(HOST_ID);
+      if (host) host.remove();
+      this.shadowRoot = null;
+      this.stackEl = null;
     }
   };
 
@@ -2668,6 +2699,7 @@
     activeKind = null;
     imageCompressCapMb = 10;
     watchdogTimer = null;
+    hideAnimTimer = null;
     closing = false;
     setImageCompressCapMb(mb) {
       if (Number.isFinite(mb) && mb >= 1 && mb <= 50) {
@@ -2823,7 +2855,7 @@
       const tray = this.trayEl;
       if (tray) {
         tray.classList.add("closing");
-        window.setTimeout(() => this.removeImmediate(), 190);
+        this.hideAnimTimer = window.setTimeout(() => this.removeImmediate(), 190);
       } else {
         this.removeImmediate();
       }
@@ -2842,6 +2874,10 @@
     }
     removeImmediate() {
       this.clearWatchdog();
+      if (this.hideAnimTimer !== null) {
+        window.clearTimeout(this.hideAnimTimer);
+        this.hideAnimTimer = null;
+      }
       this.closing = false;
       this.trayEl = null;
       this.activeKind = null;
@@ -3129,17 +3165,33 @@
       video.muted = true;
       video.currentTime = startSec;
       await new Promise((resolve) => {
-        const done = () => resolve();
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(seekTimer);
+          video.removeEventListener("seeked", done);
+          resolve();
+        };
+        const seekTimer = window.setTimeout(done, 800);
         video.addEventListener("seeked", done, { once: true });
-        setTimeout(done, 800);
       });
       const stream = captureFn.call(video);
       const videoTracks = stream.getVideoTracks();
+      const stopStreamTracks = () => {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+          }
+        }
+      };
       if (videoTracks.length === 0) {
+        stopStreamTracks();
         cleanupVideoState();
         return {
           ok: false,
-          error: "Video stream has no capturable video track (possibly DRM-protected)."
+          error: "Video stream has no capturable video track (possibly protected)."
         };
       }
       const videoOnlyStream = new MediaStream(videoTracks);
@@ -3170,12 +3222,20 @@
         if (recorder && recorder.state !== "inactive") {
           recorder.stop();
         }
+        stopStreamTracks();
         cleanupVideoState();
       });
       recorder.start(250);
       await video.play();
       await new Promise((resolve) => {
+        let finished = false;
         const finish = () => {
+          if (finished) return;
+          finished = true;
+          if (stopTimer !== null) {
+            window.clearTimeout(stopTimer);
+            stopTimer = null;
+          }
           video.removeEventListener("ended", finish);
           if (recorder && recorder.state !== "inactive") {
             recorder.stop();
@@ -3187,11 +3247,12 @@
       });
       const recordedBlob = await recordedPromise;
       activeCaptures.delete(jobId);
+      stopStreamTracks();
       cleanupVideoState();
       if (recordedBlob.size === 0) {
         return {
           ok: false,
-          error: "Captured video stream was empty (possibly DRM-protected)."
+          error: "Captured video stream was empty (possibly protected)."
         };
       }
       const base64Data = await blobToBase64(recordedBlob);
@@ -3205,17 +3266,25 @@
       cleanupVideoState();
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Unable to capture video from this page (may be DRM-protected)."
+        error: err instanceof Error ? err.message : "Unable to capture video from this page (may be protected)."
       };
     }
   }
 
   // src/content/index.ts
-  var lastRightClickedVideo = null;
+  var lastRightClickedVideoRef = null;
   var lastHintSent = null;
   var tornDown = false;
   var dropZoneEnabled = true;
   var internalDragActive = false;
+  function getLastRightClickedVideo() {
+    const video = lastRightClickedVideoRef?.deref() ?? null;
+    if (video && !video.isConnected) {
+      lastRightClickedVideoRef = null;
+      return null;
+    }
+    return video;
+  }
   var MAX_NATIVE_COPY_ATTEMPTS = 3;
   var NATIVE_COPY_COOLDOWN_MS = 600;
   var NATIVE_COPY_WINDOW_MS = 1e4;
@@ -3234,6 +3303,7 @@
   function teardownOrphanedScript() {
     if (tornDown) return;
     tornDown = true;
+    lastRightClickedVideoRef = null;
     disarmNativeImageCopyCheck();
     document.removeEventListener("mousedown", onDocumentMouseDown, true);
     document.removeEventListener("contextmenu", onDocumentContextMenu, true);
@@ -3248,6 +3318,9 @@
     window.removeEventListener("blur", onWindowDropOrEnd);
     videoDropZone.hide();
     colorPicker.closePrompt();
+    customModal.close();
+    toastManager.dismissAll();
+    imageDock.dispose();
   }
   function safeSendMessage(msg) {
     if (!isExtensionContextValid()) {
@@ -3472,7 +3545,7 @@
       event.clientY,
       event.target
     );
-    lastRightClickedVideo = video;
+    lastRightClickedVideoRef = video ? new WeakRef(video) : null;
     if (lastHintSent !== isOverlayHit) {
       lastHintSent = isOverlayHit;
       sendToBackground({
@@ -3701,7 +3774,7 @@
         switch (rawMessage.type) {
           case "INSPECT_RIGHT_CLICKED_VIDEO": {
             const meta = extractVideoMetadata(
-              lastRightClickedVideo,
+              getLastRightClickedVideo(),
               rawMessage.fallbackSrcUrl
             );
             sendResponse(meta);
@@ -3709,7 +3782,7 @@
           }
           case "CAPTURE_VIDEO_FRAME_IN_PAGE": {
             void captureVideoFrameInPage(
-              lastRightClickedVideo,
+              getLastRightClickedVideo(),
               rawMessage.fallbackSrcUrl
             ).then((res) => {
               try {
@@ -3770,7 +3843,7 @@
           case "CAPTURE_VIDEO_IN_PAGE": {
             void captureVideoInPage(
               rawMessage.jobId,
-              lastRightClickedVideo,
+              getLastRightClickedVideo(),
               rawMessage.options,
               rawMessage.fallbackSrcUrl
             ).then((result) => {

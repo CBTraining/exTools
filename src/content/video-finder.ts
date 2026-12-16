@@ -106,7 +106,7 @@ function capturePreviewThumbnail(video: HTMLVideoElement): string | undefined {
     ctx.drawImage(video, 0, 0, w, h);
     return canvas.toDataURL('image/jpeg', 0.78);
   } catch {
-    // Cross-origin tainted video canvas — safe to omit preview
+    // Cross-origin tainted video canvas; safe to omit preview
     return undefined;
   }
 }
@@ -307,7 +307,7 @@ export async function captureVideoInPage(
         }
       }
     } catch {
-      // Expected for MediaSource blob: URLs — proceed to captureStream
+      // Expected for MediaSource blob URLs; proceed to captureStream
     }
   }
 
@@ -375,18 +375,36 @@ export async function captureVideoInPage(
     video.currentTime = startSec;
 
     await new Promise<void>((resolve) => {
-      const done = () => resolve();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(seekTimer);
+        video.removeEventListener('seeked', done);
+        resolve();
+      };
+      const seekTimer = window.setTimeout(done, 800);
       video.addEventListener('seeked', done, { once: true });
-      setTimeout(done, 800);
     });
 
     const stream = captureFn.call(video);
     const videoTracks = stream.getVideoTracks();
+    const stopStreamTracks = () => {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore already stopped tracks
+        }
+      }
+    };
+
     if (videoTracks.length === 0) {
+      stopStreamTracks();
       cleanupVideoState();
       return {
         ok: false,
-        error: 'Video stream has no capturable video track (possibly DRM-protected).',
+        error: 'Video stream has no capturable video track (possibly protected).',
       };
     }
 
@@ -423,6 +441,7 @@ export async function captureVideoInPage(
       if (recorder && recorder.state !== 'inactive') {
         recorder.stop();
       }
+      stopStreamTracks();
       cleanupVideoState();
     });
 
@@ -430,7 +449,14 @@ export async function captureVideoInPage(
     await video.play();
 
     await new Promise<void>((resolve) => {
+      let finished = false;
       const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (stopTimer !== null) {
+          window.clearTimeout(stopTimer);
+          stopTimer = null;
+        }
         video.removeEventListener('ended', finish);
         if (recorder && recorder.state !== 'inactive') {
           recorder.stop();
@@ -443,12 +469,13 @@ export async function captureVideoInPage(
 
     const recordedBlob = await recordedPromise;
     activeCaptures.delete(jobId);
+    stopStreamTracks();
     cleanupVideoState();
 
     if (recordedBlob.size === 0) {
       return {
         ok: false,
-        error: 'Captured video stream was empty (possibly DRM-protected).',
+        error: 'Captured video stream was empty (possibly protected).',
       };
     }
 
@@ -466,7 +493,7 @@ export async function captureVideoInPage(
       error:
         err instanceof Error
           ? err.message
-          : 'Unable to capture video from this page (may be DRM-protected).',
+          : 'Unable to capture video from this page (may be protected).',
     };
   }
 }

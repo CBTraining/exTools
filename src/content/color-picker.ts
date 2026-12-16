@@ -124,7 +124,7 @@ export class ColorPickerManager {
     this.closePrompt();
     const Ctor = getEyeDropperCtor();
     if (!Ctor) {
-      this.onError('EyeDropper is not supported on this browser version.');
+      this.onError('Color picker is not supported in this browser.');
       return;
     }
 

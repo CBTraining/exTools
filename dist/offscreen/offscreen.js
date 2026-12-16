@@ -1304,9 +1304,16 @@ async function captureVideoFrameBlobToPng(videoBlob, timeSec) {
     const clampedTime = safeDur > 0 ? Math.max(0, Math.min(Math.max(0, safeDur - 0.02), timeSec)) : 0;
     if (Math.abs(video.currentTime - clampedTime) > 0.02) {
       await new Promise((resolve) => {
-        const done = () => resolve();
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(seekTimer);
+          video.removeEventListener("seeked", done);
+          resolve();
+        };
+        const seekTimer = window.setTimeout(done, 4e3);
         video.addEventListener("seeked", done, { once: true });
-        window.setTimeout(done, 4e3);
         video.currentTime = clampedTime;
       });
     }
@@ -1571,11 +1578,20 @@ function createWebGL2Extractor(outWidth, outHeight, srcWidth, srcHeight, ditherS
     powerPreference: "high-performance",
     failIfMajorPerformanceCaveat: true
   });
-  if (!gl) return null;
-  const { renderer, isSoftware } = detectGpuRenderer(gl);
-  if (isSoftware) {
+  if (!gl) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return null;
+  }
+  const releaseCanvasAndContext = () => {
     const loseCtx = gl.getExtension("WEBGL_lose_context");
     loseCtx?.loseContext();
+    canvas.width = 0;
+    canvas.height = 0;
+  };
+  const { renderer, isSoftware } = detectGpuRenderer(gl);
+  if (isSoftware) {
+    releaseCanvasAndContext();
     return null;
   }
   const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
@@ -1583,12 +1599,14 @@ function createWebGL2Extractor(outWidth, outHeight, srcWidth, srcHeight, ditherS
   if (!vs || !fs) {
     if (vs) gl.deleteShader(vs);
     if (fs) gl.deleteShader(fs);
+    releaseCanvasAndContext();
     return null;
   }
   const program = gl.createProgram();
   if (!program) {
     gl.deleteShader(vs);
     gl.deleteShader(fs);
+    releaseCanvasAndContext();
     return null;
   }
   gl.attachShader(program, vs);
@@ -1598,13 +1616,18 @@ function createWebGL2Extractor(outWidth, outHeight, srcWidth, srcHeight, ditherS
   gl.deleteShader(fs);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     gl.deleteProgram(program);
+    releaseCanvasAndContext();
     return null;
   }
   const quadBuffer = gl.createBuffer();
   const vao = gl.createVertexArray();
   const texture = gl.createTexture();
   if (!quadBuffer || !vao || !texture) {
+    if (texture) gl.deleteTexture(texture);
+    if (quadBuffer) gl.deleteBuffer(quadBuffer);
+    if (vao) gl.deleteVertexArray(vao);
     gl.deleteProgram(program);
+    releaseCanvasAndContext();
     return null;
   }
   gl.bindVertexArray(vao);
@@ -1641,6 +1664,7 @@ function createWebGL2Extractor(outWidth, outHeight, srcWidth, srcHeight, ditherS
   );
   gl.uniform1f(gl.getUniformLocation(program, "u_ditherStrength"), ditherStrength);
   const byteLen = outWidth * outHeight * 4;
+  let disposed = false;
   return {
     capabilities: {
       backend: "webgl2-gpu",
@@ -1658,12 +1682,13 @@ function createWebGL2Extractor(outWidth, outHeight, srcWidth, srcHeight, ditherS
       return pixels;
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       gl.deleteTexture(texture);
       gl.deleteBuffer(quadBuffer);
       gl.deleteVertexArray(vao);
       gl.deleteProgram(program);
-      const loseCtx = gl.getExtension("WEBGL_lose_context");
-      loseCtx?.loseContext();
+      releaseCanvasAndContext();
     }
   };
 }
@@ -1993,7 +2018,44 @@ var QuantizeWorkerPool = class {
     const task = slot.currentTask;
     slot.busy = false;
     slot.currentTask = null;
+    slot.worker.onmessage = null;
+    slot.worker.onerror = null;
+    try {
+      slot.worker.terminate();
+    } catch {
+    }
+    const idx = this.slots.indexOf(slot);
+    if (idx >= 0) {
+      this.slots.splice(idx, 1);
+    }
     if (task) task.reject(err);
+    if (!this.disposed && this.queue.length > 0) {
+      while (this.queue.length > 0) {
+        const idleSlot = this.slots.find((s) => !s.busy);
+        if (idleSlot) {
+          this.dispatch(idleSlot, this.queue.shift());
+        } else if (this.slots.length === 0) {
+          const next = this.queue.shift();
+          try {
+            const result = quantizeAndIndexFrame(
+              new Uint8Array(next.req.rgbaBuffer),
+              next.req.width,
+              next.req.height,
+              next.req.maxColors,
+              next.req.applyCpuDither,
+              next.req.changedMaskBuffer ? new Uint8Array(next.req.changedMaskBuffer) : null
+            );
+            next.resolve(result);
+          } catch (fallbackErr) {
+            next.reject(
+              fallbackErr instanceof Error ? fallbackErr : new Error("Frame quantization failed")
+            );
+          }
+        } else {
+          break;
+        }
+      }
+    }
   }
   dispose() {
     this.disposed = true;
@@ -2006,6 +2068,8 @@ var QuantizeWorkerPool = class {
         slot.currentTask.reject(new Error("Worker pool disposed"));
         slot.currentTask = null;
       }
+      slot.worker.onmessage = null;
+      slot.worker.onerror = null;
       slot.worker.terminate();
     }
     this.slots.length = 0;
@@ -2231,7 +2295,7 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
         jobId,
         phase: "optimizing",
         percent: 50,
-        label: `Output was ${formatBytes(lastResult.gifBytes.byteLength)} \u2014 compressing under ${capLabel}...`,
+        label: `Output was ${formatBytes(lastResult.gifBytes.byteLength)}, compressing under ${capLabel}...`,
         detail: `Refining quality for pass ${pass + 1}`
       });
       plan = computeNextPassPlan(
@@ -2246,7 +2310,7 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
       pass++;
     }
     if (!lastResult) {
-      throw new Error("GIF encoding produced no output.");
+      throw new Error("Gif encoding produced no output.");
     }
     return {
       gifBytes: lastResult.gifBytes,
@@ -2268,9 +2332,59 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
 }
 
 // src/offscreen/index.ts
-var cancelledJobs = /* @__PURE__ */ new Set();
+var STREAM_INACTIVITY_TTL_MS = 6e4;
+var CANCEL_TOKEN_TTL_MS = 6e4;
+var BLOB_URL_SAFETY_TTL_MS = 5 * 6e4;
+var cancelledJobs = /* @__PURE__ */ new Map();
 var activeFetchControllers = /* @__PURE__ */ new Map();
+var blobUrlTimers = /* @__PURE__ */ new Map();
 var incomingVideoStreams = /* @__PURE__ */ new Map();
+function markJobCancelled(jobId) {
+  const existing = cancelledJobs.get(jobId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    cancelledJobs.delete(jobId);
+  }, CANCEL_TOKEN_TTL_MS);
+  cancelledJobs.set(jobId, timer);
+}
+function clearJobCancelled(jobId) {
+  const timer = cancelledJobs.get(jobId);
+  if (timer) {
+    clearTimeout(timer);
+    cancelledJobs.delete(jobId);
+  }
+}
+function clearIncomingStream(jobId) {
+  const stream = incomingVideoStreams.get(jobId);
+  if (stream) {
+    clearTimeout(stream.inactivityTimer);
+    incomingVideoStreams.delete(jobId);
+  }
+  return stream;
+}
+function createTrackedBlobUrl(blob) {
+  const url = URL.createObjectURL(blob);
+  const timer = setTimeout(() => {
+    blobUrlTimers.delete(url);
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+    }
+  }, BLOB_URL_SAFETY_TTL_MS);
+  blobUrlTimers.set(url, timer);
+  return url;
+}
+function revokeTrackedBlobUrl(url) {
+  const timer = blobUrlTimers.get(url);
+  if (timer) {
+    clearTimeout(timer);
+    blobUrlTimers.delete(url);
+  }
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+  }
+}
 function base64ToUint8Array(base64) {
   const binary = atob(base64);
   const len = binary.length;
@@ -2317,7 +2431,7 @@ async function runConversionJob(jobId, getBlob, options) {
     );
     if (isCancelled()) throw new JobCancelledError();
     const gifBlob = new Blob([new Uint8Array(result.gifBytes)], { type: "image/gif" });
-    const downloadUrl = URL.createObjectURL(gifBlob);
+    const downloadUrl = createTrackedBlobUrl(gifBlob);
     sendToBackground({
       type: "OFFSCREEN_JOB_COMPLETE",
       jobId,
@@ -2347,7 +2461,7 @@ async function runConversionJob(jobId, getBlob, options) {
       });
     }
   } finally {
-    cancelledJobs.delete(jobId);
+    clearJobCancelled(jobId);
     activeFetchControllers.delete(jobId);
   }
 }
@@ -2458,25 +2572,34 @@ chrome.runtime.onMessage.addListener(
           });
           return false;
         }
+        clearIncomingStream(jobId);
+        const inactivityTimer = setTimeout(() => {
+          incomingVideoStreams.delete(jobId);
+        }, STREAM_INACTIVITY_TTL_MS);
         incomingVideoStreams.set(jobId, {
           mimeType: mimeType && mimeType.startsWith("video/") ? mimeType : "video/mp4",
           options,
           chunks: [],
-          receivedBytes: 0
+          receivedBytes: 0,
+          inactivityTimer
         });
         return false;
       }
       case "OFFSCREEN_STREAM_VIDEO_CHUNK": {
         const stream = incomingVideoStreams.get(rawMessage.jobId);
         if (!stream || cancelledJobs.has(rawMessage.jobId)) {
-          incomingVideoStreams.delete(rawMessage.jobId);
+          clearIncomingStream(rawMessage.jobId);
           return false;
         }
+        clearTimeout(stream.inactivityTimer);
+        stream.inactivityTimer = setTimeout(() => {
+          incomingVideoStreams.delete(rawMessage.jobId);
+        }, STREAM_INACTIVITY_TTL_MS);
         try {
           const bytes = base64ToUint8Array(rawMessage.base64Chunk);
           stream.receivedBytes += bytes.byteLength;
           if (stream.receivedBytes > MAX_FETCH_VIDEO_BYTES) {
-            incomingVideoStreams.delete(rawMessage.jobId);
+            clearIncomingStream(rawMessage.jobId);
             sendToBackground({
               type: "OFFSCREEN_JOB_ERROR",
               jobId: rawMessage.jobId,
@@ -2486,7 +2609,7 @@ chrome.runtime.onMessage.addListener(
           }
           stream.chunks.push(bytes);
         } catch (err) {
-          incomingVideoStreams.delete(rawMessage.jobId);
+          clearIncomingStream(rawMessage.jobId);
           sendToBackground({
             type: "OFFSCREEN_JOB_ERROR",
             jobId: rawMessage.jobId,
@@ -2496,12 +2619,12 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
       case "OFFSCREEN_STREAM_VIDEO_END": {
-        const stream = incomingVideoStreams.get(rawMessage.jobId);
-        incomingVideoStreams.delete(rawMessage.jobId);
+        const stream = clearIncomingStream(rawMessage.jobId);
         if (!stream || cancelledJobs.has(rawMessage.jobId)) {
           return false;
         }
         const blob = new Blob(stream.chunks, { type: stream.mimeType });
+        stream.chunks.length = 0;
         void runConversionJob(rawMessage.jobId, async () => blob, stream.options);
         return false;
       }
@@ -2596,6 +2719,7 @@ chrome.runtime.onMessage.addListener(
               error: err instanceof Error ? err.message : "Video frame capture failed"
             });
           } finally {
+            clearJobCancelled(requestId);
             activeFetchControllers.delete(requestId);
           }
         })();
@@ -2636,7 +2760,7 @@ chrome.runtime.onMessage.addListener(
         try {
           const mime = rawMessage.mimeType && rawMessage.mimeType.startsWith("image/") ? rawMessage.mimeType : "image/png";
           const blob = base64ToBlob(rawMessage.pngBase64, mime, "image/png");
-          const url = URL.createObjectURL(blob);
+          const url = createTrackedBlobUrl(blob);
           sendResponse({ ok: true, url });
         } catch (err) {
           sendResponse({
@@ -2647,8 +2771,8 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
       case "OFFSCREEN_CANCEL_JOB": {
-        cancelledJobs.add(rawMessage.jobId);
-        incomingVideoStreams.delete(rawMessage.jobId);
+        markJobCancelled(rawMessage.jobId);
+        clearIncomingStream(rawMessage.jobId);
         const ctrl = activeFetchControllers.get(rawMessage.jobId);
         if (ctrl) {
           ctrl.abort();
@@ -2659,10 +2783,7 @@ chrome.runtime.onMessage.addListener(
       case "OFFSCREEN_REVOKE_URL": {
         const extOrigin = new URL(chrome.runtime.getURL("")).origin;
         if (isExtensionOwnedBlobUrl(rawMessage.url, extOrigin)) {
-          try {
-            URL.revokeObjectURL(rawMessage.url);
-          } catch {
-          }
+          revokeTrackedBlobUrl(rawMessage.url);
         }
         return false;
       }

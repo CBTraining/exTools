@@ -288,6 +288,7 @@ export class ToastManager {
   private stackEl: HTMLDivElement | null = null;
   private readonly toastEls = new Map<string, HTMLDivElement>();
   private readonly dismissTimers = new Map<string, number>();
+  private readonly removeTimers = new Map<string, number>();
 
   constructor(private readonly onCancelJob: (jobId: string) => void) {}
 
@@ -443,10 +444,16 @@ export class ToastManager {
       window.clearTimeout(timer);
       this.dismissTimers.delete(jobId);
     }
+    const existingRemove = this.removeTimers.get(jobId);
+    if (existingRemove !== undefined) {
+      window.clearTimeout(existingRemove);
+      this.removeTimers.delete(jobId);
+    }
     const toast = this.toastEls.get(jobId);
     if (toast) {
       toast.classList.add('closing');
-      window.setTimeout(() => {
+      const removeTimer = window.setTimeout(() => {
+        this.removeTimers.delete(jobId);
         toast.remove();
         this.toastEls.delete(jobId);
         if (this.toastEls.size === 0 && this.shadowRoot) {
@@ -456,6 +463,23 @@ export class ToastManager {
           this.stackEl = null;
         }
       }, 190);
+      this.removeTimers.set(jobId, removeTimer);
     }
+  }
+
+  dismissAll(): void {
+    for (const timer of this.dismissTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.dismissTimers.clear();
+    for (const timer of this.removeTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.removeTimers.clear();
+    this.toastEls.clear();
+    const host = document.getElementById(HOST_ID);
+    if (host) host.remove();
+    this.shadowRoot = null;
+    this.stackEl = null;
   }
 }

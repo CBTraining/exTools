@@ -3,7 +3,7 @@
   "name": "exTools",
   "short_name": "exTools",
   "version": "1.2.0",
-  "description": "Minimal local right-click & drop tools: video to gif (trim, speed, reverse/boomerang, <50mb), video frame grab, PNG/JPG saver & draggable PNG stack, link cleaner, and eyedropper.",
+  "description": "Minimal local right-click and drag-and-drop tools: video to gif (trim, speed, reverse, boomerang, under 50mb), video frame grab, png/jpg saver, draggable png stack, clean links, and color picker.",
   "permissions": [
     "contextMenus",
     "downloads",

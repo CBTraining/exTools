@@ -354,7 +354,7 @@ export async function convertVideoBlobToGif(
         jobId,
         phase: 'optimizing',
         percent: 50,
-        label: `Output was ${formatBytes(lastResult.gifBytes.byteLength)} — compressing under ${capLabel}...`,
+        label: `Output was ${formatBytes(lastResult.gifBytes.byteLength)}, compressing under ${capLabel}...`,
         detail: `Refining quality for pass ${pass + 1}`,
       });
 
@@ -371,7 +371,7 @@ export async function convertVideoBlobToGif(
     }
 
     if (!lastResult) {
-      throw new Error('GIF encoding produced no output.');
+      throw new Error('Gif encoding produced no output.');
     }
 
     return {

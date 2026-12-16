@@ -463,7 +463,7 @@ export class GifJobManager {
       phase: 'capturing',
       percent: 6,
       label: 'Capturing video stream from page...',
-      detail: 'Handling blob / MediaSource video',
+      detail: 'Capturing stream video',
     });
 
     const captureResp = (await this.sendToTab(job.tabId, job.frameId, {
@@ -478,7 +478,7 @@ export class GifJobManager {
     if (!captureResp || !captureResp.ok || !captureResp.base64Data) {
       const errorMsg =
         captureResp?.error ||
-        'Could not access this video. It may be DRM-protected or blocked by the site.';
+        'Could not access this video. It may be protected or blocked by the site.';
       this.failJob(job.jobId, errorMsg);
       return;
     }
@@ -494,7 +494,7 @@ export class GifJobManager {
     } catch (err) {
       this.failJob(
         job.jobId,
-        err instanceof Error ? err.message : 'Failed to start GIF encoder'
+        err instanceof Error ? err.message : 'Failed to start gif encoder'
       );
     }
   }
@@ -561,9 +561,15 @@ export class GifJobManager {
 
       leaseHandedToDownload = true;
       let cleaned = false;
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
       const revokeLater = () => {
         if (cleaned) return;
         cleaned = true;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        chrome.downloads.onChanged.removeListener(onChanged);
         void this.sendToOffscreen({
           type: 'OFFSCREEN_REVOKE_URL',
           url: payload.downloadUrl,
@@ -578,15 +584,11 @@ export class GifJobManager {
           delta.state &&
           (delta.state.current === 'complete' || delta.state.current === 'interrupted')
         ) {
-          chrome.downloads.onChanged.removeListener(onChanged);
           revokeLater();
         }
       };
       chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        revokeLater();
-      }, 60000);
+      fallbackTimer = setTimeout(revokeLater, 60000);
 
       await addRecentJob({
         id: payload.jobId,
@@ -647,6 +649,22 @@ export class GifJobManager {
     });
     job.releaseLease();
     this.jobs.delete(jobId);
+  }
+
+  /**
+   * Cancels active jobs and clears pending modal tokens when a tab closes.
+   */
+  handleTabRemoved(tabId: number): void {
+    for (const [token, session] of this.pendingModals) {
+      if (session.tabId === tabId) {
+        this.pendingModals.delete(token);
+      }
+    }
+    for (const [jobId, job] of this.jobs) {
+      if (job.tabId === tabId) {
+        this.cancelJob(jobId, tabId);
+      }
+    }
   }
 
   /**

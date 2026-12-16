@@ -275,7 +275,7 @@ def run_e2e():
             assert shadow_hidden, "Custom modal Shadow DOM must be closed to page scripts!"
             print("[E2E] Custom GIF modal opened with closed Shadow DOM (isolated from page JS)!")
 
-            # Primary Convert button receives focus on open — press Enter like a real user
+            # Primary Convert button receives focus on open; press Enter like a real user
             page.keyboard.press("Enter")
 
             # Verify floating toast appears AND is also strictly closed to webpage JS

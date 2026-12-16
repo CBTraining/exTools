@@ -917,6 +917,13 @@ var ImageShelfManager = class {
   releaseTabSlot(tabId) {
     this.tabInFlight.delete(tabId);
   }
+  /**
+   * Releases per-tab rate-limit tracking when a tab closes to prevent unbounded Map growth.
+   */
+  handleTabRemoved(tabId) {
+    this.tabInFlight.delete(tabId);
+    this.tabLastTrigger.delete(tabId);
+  }
   isScriptableUrl(url) {
     if (!url) return false;
     return /^https?:\/\//i.test(url) || /^file:\/\//i.test(url);
@@ -1019,23 +1026,25 @@ var ImageShelfManager = class {
       });
       const blobUrl = resp.url;
       let cleaned = false;
+      let fallbackTimer = null;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        chrome.downloads.onChanged.removeListener(onChanged);
         void chrome.runtime.sendMessage({ type: "OFFSCREEN_REVOKE_URL", url: blobUrl }).catch(() => {
         }).finally(() => releaseLease());
       };
       const onChanged = (delta) => {
         if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
-          chrome.downloads.onChanged.removeListener(onChanged);
           cleanup();
         }
       };
       chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        cleanup();
-      }, 6e4);
+      fallbackTimer = setTimeout(cleanup, 6e4);
       return true;
     } catch {
       releaseLease();
@@ -1874,7 +1883,7 @@ var GifJobManager = class {
       phase: "capturing",
       percent: 6,
       label: "Capturing video stream from page...",
-      detail: "Handling blob / MediaSource video"
+      detail: "Capturing stream video"
     });
     const captureResp = await this.sendToTab(job.tabId, job.frameId, {
       type: "CAPTURE_VIDEO_IN_PAGE",
@@ -1884,7 +1893,7 @@ var GifJobManager = class {
     });
     if (job.cancelled) return;
     if (!captureResp || !captureResp.ok || !captureResp.base64Data) {
-      const errorMsg = captureResp?.error || "Could not access this video. It may be DRM-protected or blocked by the site.";
+      const errorMsg = captureResp?.error || "Could not access this video. It may be protected or blocked by the site.";
       this.failJob(job.jobId, errorMsg);
       return;
     }
@@ -1899,7 +1908,7 @@ var GifJobManager = class {
     } catch (err) {
       this.failJob(
         job.jobId,
-        err instanceof Error ? err.message : "Failed to start GIF encoder"
+        err instanceof Error ? err.message : "Failed to start gif encoder"
       );
     }
   }
@@ -1949,9 +1958,15 @@ var GifJobManager = class {
       });
       leaseHandedToDownload = true;
       let cleaned = false;
+      let fallbackTimer = null;
       const revokeLater = () => {
         if (cleaned) return;
         cleaned = true;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        chrome.downloads.onChanged.removeListener(onChanged);
         void this.sendToOffscreen({
           type: "OFFSCREEN_REVOKE_URL",
           url: payload.downloadUrl
@@ -1960,15 +1975,11 @@ var GifJobManager = class {
       };
       const onChanged = (delta) => {
         if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
-          chrome.downloads.onChanged.removeListener(onChanged);
           revokeLater();
         }
       };
       chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        revokeLater();
-      }, 6e4);
+      fallbackTimer = setTimeout(revokeLater, 6e4);
       await addRecentJob({
         id: payload.jobId,
         filename: safeFilename,
@@ -2023,6 +2034,21 @@ var GifJobManager = class {
     });
     job.releaseLease();
     this.jobs.delete(jobId);
+  }
+  /**
+   * Cancels active jobs and clears pending modal tokens when a tab closes.
+   */
+  handleTabRemoved(tabId) {
+    for (const [token, session] of this.pendingModals) {
+      if (session.tabId === tabId) {
+        this.pendingModals.delete(token);
+      }
+    }
+    for (const [jobId, job] of this.jobs) {
+      if (job.tabId === tabId) {
+        this.cancelJob(jobId, tabId);
+      }
+    }
   }
   /**
    * Cancels a job only when requested by the same tab that owns the job.
@@ -2143,6 +2169,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab.active) {
     void imageShelfManager.syncShelfToTab(tabId, tab.url);
   }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  imageShelfManager.handleTabRemoved(tabId);
+  jobManager.handleTabRemoved(tabId);
 });
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== DROP_VIDEO_PORT_NAME) return;

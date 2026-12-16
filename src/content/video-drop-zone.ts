@@ -310,6 +310,7 @@ export class VideoDropZoneManager {
   private activeKind: DraggedMediaKind | null = null;
   private imageCompressCapMb = 10;
   private watchdogTimer: number | null = null;
+  private hideAnimTimer: number | null = null;
   private closing = false;
 
   constructor(
@@ -507,7 +508,7 @@ export class VideoDropZoneManager {
     const tray = this.trayEl;
     if (tray) {
       tray.classList.add('closing');
-      window.setTimeout(() => this.removeImmediate(), 190);
+      this.hideAnimTimer = window.setTimeout(() => this.removeImmediate(), 190);
     } else {
       this.removeImmediate();
     }
@@ -529,6 +530,10 @@ export class VideoDropZoneManager {
 
   private removeImmediate(): void {
     this.clearWatchdog();
+    if (this.hideAnimTimer !== null) {
+      window.clearTimeout(this.hideAnimTimer);
+      this.hideAnimTimer = null;
+    }
     this.closing = false;
     this.trayEl = null;
     this.activeKind = null;

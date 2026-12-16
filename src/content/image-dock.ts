@@ -423,6 +423,7 @@ export class ImageDockManager {
   private itemCount = 0;
   private dismissing = false;
   private wheelResetTimer: number | null = null;
+  private closeTimer: number | null = null;
   private readonly onPageHideBound: () => void;
 
   constructor(
@@ -431,8 +432,12 @@ export class ImageDockManager {
     private readonly onSelectItem: (shelfToken: string) => void,
     private readonly onClearAll: () => void
   ) {
-    // Only clean up this tab's local blob URLs on navigation — never dismiss the global stack
+    // Only clean up this tab's local blob URLs on navigation, never dismiss the global stack
     this.onPageHideBound = () => this.cleanupLocalDom();
+  }
+
+  dispose(): void {
+    this.cleanupLocalDom();
   }
 
   show(state: ImageShelfState, writeToClipboard: boolean): void {
@@ -828,7 +833,7 @@ export class ImageDockManager {
       card.style.transform = '';
       card.style.opacity = '';
       card.classList.add('closing');
-      window.setTimeout(() => this.cleanupLocalDom(), 210);
+      this.closeTimer = window.setTimeout(() => this.cleanupLocalDom(), 210);
     } else {
       this.cleanupLocalDom();
     }
@@ -848,7 +853,7 @@ export class ImageDockManager {
       card.style.transform = '';
       card.style.opacity = '';
       card.classList.add(direction === 'up' ? 'closing-up' : 'closing');
-      window.setTimeout(() => {
+      this.closeTimer = window.setTimeout(() => {
         this.cleanupLocalDom();
       }, 210);
     } else {
@@ -858,6 +863,10 @@ export class ImageDockManager {
 
   private cleanupLocalDom(): void {
     window.removeEventListener('pagehide', this.onPageHideBound);
+    if (this.closeTimer !== null) {
+      window.clearTimeout(this.closeTimer);
+      this.closeTimer = null;
+    }
     if (this.wheelResetTimer !== null) {
       window.clearTimeout(this.wheelResetTimer);
       this.wheelResetTimer = null;

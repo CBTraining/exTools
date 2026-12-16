@@ -19,17 +19,76 @@ import {
 } from './image-converter.js';
 import { convertVideoBlobToGif } from './video-converter.js';
 
-const cancelledJobs = new Set<string>();
+const STREAM_INACTIVITY_TTL_MS = 60_000;
+const CANCEL_TOKEN_TTL_MS = 60_000;
+const BLOB_URL_SAFETY_TTL_MS = 5 * 60_000;
+
+const cancelledJobs = new Map<string, ReturnType<typeof setTimeout>>();
 const activeFetchControllers = new Map<string, AbortController>();
+const blobUrlTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 interface IncomingVideoStream {
   mimeType: string;
   options: GifConversionOptions;
   chunks: Uint8Array<ArrayBuffer>[];
   receivedBytes: number;
+  inactivityTimer: ReturnType<typeof setTimeout>;
 }
 
 const incomingVideoStreams = new Map<string, IncomingVideoStream>();
+
+function markJobCancelled(jobId: string): void {
+  const existing = cancelledJobs.get(jobId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    cancelledJobs.delete(jobId);
+  }, CANCEL_TOKEN_TTL_MS);
+  cancelledJobs.set(jobId, timer);
+}
+
+function clearJobCancelled(jobId: string): void {
+  const timer = cancelledJobs.get(jobId);
+  if (timer) {
+    clearTimeout(timer);
+    cancelledJobs.delete(jobId);
+  }
+}
+
+function clearIncomingStream(jobId: string): IncomingVideoStream | undefined {
+  const stream = incomingVideoStreams.get(jobId);
+  if (stream) {
+    clearTimeout(stream.inactivityTimer);
+    incomingVideoStreams.delete(jobId);
+  }
+  return stream;
+}
+
+function createTrackedBlobUrl(blob: Blob): string {
+  const url = URL.createObjectURL(blob);
+  const timer = setTimeout(() => {
+    blobUrlTimers.delete(url);
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore already-revoked URLs
+    }
+  }, BLOB_URL_SAFETY_TTL_MS);
+  blobUrlTimers.set(url, timer);
+  return url;
+}
+
+function revokeTrackedBlobUrl(url: string): void {
+  const timer = blobUrlTimers.get(url);
+  if (timer) {
+    clearTimeout(timer);
+    blobUrlTimers.delete(url);
+  }
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Ignore already-revoked URLs
+  }
+}
 
 function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
@@ -93,7 +152,7 @@ async function runConversionJob(
     if (isCancelled()) throw new JobCancelledError();
 
     const gifBlob = new Blob([new Uint8Array(result.gifBytes)], { type: 'image/gif' });
-    const downloadUrl = URL.createObjectURL(gifBlob);
+    const downloadUrl = createTrackedBlobUrl(gifBlob);
 
     sendToBackground({
       type: 'OFFSCREEN_JOB_COMPLETE',
@@ -127,7 +186,7 @@ async function runConversionJob(
       });
     }
   } finally {
-    cancelledJobs.delete(jobId);
+    clearJobCancelled(jobId);
     activeFetchControllers.delete(jobId);
   }
 }
@@ -268,11 +327,16 @@ chrome.runtime.onMessage.addListener(
           });
           return false;
         }
+        clearIncomingStream(jobId);
+        const inactivityTimer = setTimeout(() => {
+          incomingVideoStreams.delete(jobId);
+        }, STREAM_INACTIVITY_TTL_MS);
         incomingVideoStreams.set(jobId, {
           mimeType: mimeType && mimeType.startsWith('video/') ? mimeType : 'video/mp4',
           options,
           chunks: [],
           receivedBytes: 0,
+          inactivityTimer,
         });
         return false;
       }
@@ -280,14 +344,18 @@ chrome.runtime.onMessage.addListener(
       case 'OFFSCREEN_STREAM_VIDEO_CHUNK': {
         const stream = incomingVideoStreams.get(rawMessage.jobId);
         if (!stream || cancelledJobs.has(rawMessage.jobId)) {
-          incomingVideoStreams.delete(rawMessage.jobId);
+          clearIncomingStream(rawMessage.jobId);
           return false;
         }
+        clearTimeout(stream.inactivityTimer);
+        stream.inactivityTimer = setTimeout(() => {
+          incomingVideoStreams.delete(rawMessage.jobId);
+        }, STREAM_INACTIVITY_TTL_MS);
         try {
           const bytes = base64ToUint8Array(rawMessage.base64Chunk);
           stream.receivedBytes += bytes.byteLength;
           if (stream.receivedBytes > MAX_FETCH_VIDEO_BYTES) {
-            incomingVideoStreams.delete(rawMessage.jobId);
+            clearIncomingStream(rawMessage.jobId);
             sendToBackground({
               type: 'OFFSCREEN_JOB_ERROR',
               jobId: rawMessage.jobId,
@@ -297,7 +365,7 @@ chrome.runtime.onMessage.addListener(
           }
           stream.chunks.push(bytes);
         } catch (err) {
-          incomingVideoStreams.delete(rawMessage.jobId);
+          clearIncomingStream(rawMessage.jobId);
           sendToBackground({
             type: 'OFFSCREEN_JOB_ERROR',
             jobId: rawMessage.jobId,
@@ -308,12 +376,12 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'OFFSCREEN_STREAM_VIDEO_END': {
-        const stream = incomingVideoStreams.get(rawMessage.jobId);
-        incomingVideoStreams.delete(rawMessage.jobId);
+        const stream = clearIncomingStream(rawMessage.jobId);
         if (!stream || cancelledJobs.has(rawMessage.jobId)) {
           return false;
         }
         const blob = new Blob(stream.chunks, { type: stream.mimeType });
+        stream.chunks.length = 0;
         void runConversionJob(rawMessage.jobId, async () => blob, stream.options);
         return false;
       }
@@ -412,6 +480,7 @@ chrome.runtime.onMessage.addListener(
               error: err instanceof Error ? err.message : 'Video frame capture failed',
             });
           } finally {
+            clearJobCancelled(requestId);
             activeFetchControllers.delete(requestId);
           }
         })();
@@ -457,7 +526,7 @@ chrome.runtime.onMessage.addListener(
               ? rawMessage.mimeType
               : 'image/png';
           const blob = base64ToBlob(rawMessage.pngBase64, mime, 'image/png');
-          const url = URL.createObjectURL(blob);
+          const url = createTrackedBlobUrl(blob);
           sendResponse({ ok: true, url });
         } catch (err) {
           sendResponse({
@@ -469,8 +538,8 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'OFFSCREEN_CANCEL_JOB': {
-        cancelledJobs.add(rawMessage.jobId);
-        incomingVideoStreams.delete(rawMessage.jobId);
+        markJobCancelled(rawMessage.jobId);
+        clearIncomingStream(rawMessage.jobId);
         const ctrl = activeFetchControllers.get(rawMessage.jobId);
         if (ctrl) {
           ctrl.abort();
@@ -482,11 +551,7 @@ chrome.runtime.onMessage.addListener(
       case 'OFFSCREEN_REVOKE_URL': {
         const extOrigin = new URL(chrome.runtime.getURL('')).origin;
         if (isExtensionOwnedBlobUrl(rawMessage.url, extOrigin)) {
-          try {
-            URL.revokeObjectURL(rawMessage.url);
-          } catch {
-            // Ignore already-revoked URLs
-          }
+          revokeTrackedBlobUrl(rawMessage.url);
         }
         return false;
       }

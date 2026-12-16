@@ -23,11 +23,20 @@ import {
   findVideoAtPoint,
 } from './video-finder.js';
 
-let lastRightClickedVideo: HTMLVideoElement | null = null;
+let lastRightClickedVideoRef: WeakRef<HTMLVideoElement> | null = null;
 let lastHintSent: boolean | null = null;
 let tornDown = false;
 let dropZoneEnabled = true;
 let internalDragActive = false;
+
+function getLastRightClickedVideo(): HTMLVideoElement | null {
+  const video = lastRightClickedVideoRef?.deref() ?? null;
+  if (video && !video.isConnected) {
+    lastRightClickedVideoRef = null;
+    return null;
+  }
+  return video;
+}
 
 interface PendingNativeCopy {
   suggestedFilename: string;
@@ -58,6 +67,7 @@ function isExtensionContextValid(): boolean {
 function teardownOrphanedScript(): void {
   if (tornDown) return;
   tornDown = true;
+  lastRightClickedVideoRef = null;
   disarmNativeImageCopyCheck();
   document.removeEventListener('mousedown', onDocumentMouseDown, true);
   document.removeEventListener('contextmenu', onDocumentContextMenu, true);
@@ -72,6 +82,9 @@ function teardownOrphanedScript(): void {
   window.removeEventListener('blur', onWindowDropOrEnd);
   videoDropZone.hide();
   colorPicker.closePrompt();
+  customModal.close();
+  toastManager.dismissAll();
+  imageDock.dispose();
 }
 
 /**
@@ -333,7 +346,7 @@ function trackPointerMedia(event: MouseEvent): void {
     event.clientY,
     event.target
   );
-  lastRightClickedVideo = video;
+  lastRightClickedVideoRef = video ? new WeakRef(video) : null;
 
   if (lastHintSent !== isOverlayHit) {
     lastHintSent = isOverlayHit;
@@ -602,7 +615,7 @@ if (isExtensionContextValid()) {
       switch (rawMessage.type) {
         case 'INSPECT_RIGHT_CLICKED_VIDEO': {
           const meta = extractVideoMetadata(
-            lastRightClickedVideo,
+            getLastRightClickedVideo(),
             rawMessage.fallbackSrcUrl
           );
           sendResponse(meta);
@@ -611,7 +624,7 @@ if (isExtensionContextValid()) {
 
         case 'CAPTURE_VIDEO_FRAME_IN_PAGE': {
           void captureVideoFrameInPage(
-            lastRightClickedVideo,
+            getLastRightClickedVideo(),
             rawMessage.fallbackSrcUrl
           ).then((res) => {
             try {
@@ -680,7 +693,7 @@ if (isExtensionContextValid()) {
         case 'CAPTURE_VIDEO_IN_PAGE': {
           void captureVideoInPage(
             rawMessage.jobId,
-            lastRightClickedVideo,
+            getLastRightClickedVideo(),
             rawMessage.options,
             rawMessage.fallbackSrcUrl
           ).then((result) => {

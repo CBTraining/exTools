@@ -167,6 +167,14 @@ export class ImageShelfManager {
     this.tabInFlight.delete(tabId);
   }
 
+  /**
+   * Releases per-tab rate-limit tracking when a tab closes to prevent unbounded Map growth.
+   */
+  handleTabRemoved(tabId: number): void {
+    this.tabInFlight.delete(tabId);
+    this.tabLastTrigger.delete(tabId);
+  }
+
   private isScriptableUrl(url?: string): boolean {
     if (!url) return false;
     return /^https?:\/\//i.test(url) || /^file:\/\//i.test(url);
@@ -314,9 +322,15 @@ export class ImageShelfManager {
 
       const blobUrl = resp.url;
       let cleaned = false;
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        chrome.downloads.onChanged.removeListener(onChanged);
         void chrome.runtime
           .sendMessage({ type: 'OFFSCREEN_REVOKE_URL', url: blobUrl } satisfies OffscreenMessage)
           .catch(() => {})
@@ -329,15 +343,11 @@ export class ImageShelfManager {
           delta.state &&
           (delta.state.current === 'complete' || delta.state.current === 'interrupted')
         ) {
-          chrome.downloads.onChanged.removeListener(onChanged);
           cleanup();
         }
       };
       chrome.downloads.onChanged.addListener(onChanged);
-      setTimeout(() => {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        cleanup();
-      }, 60000);
+      fallbackTimer = setTimeout(cleanup, 60000);
 
       return true;
     } catch {

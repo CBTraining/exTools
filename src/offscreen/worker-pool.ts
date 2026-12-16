@@ -166,7 +166,52 @@ export class QuantizeWorkerPool {
     const task = slot.currentTask;
     slot.busy = false;
     slot.currentTask = null;
+
+    // Retire the crashed worker so future tasks never dispatch onto a dead slot
+    slot.worker.onmessage = null;
+    slot.worker.onerror = null;
+    try {
+      slot.worker.terminate();
+    } catch {
+      // Ignore already-terminated worker
+    }
+    const idx = this.slots.indexOf(slot);
+    if (idx >= 0) {
+      this.slots.splice(idx, 1);
+    }
+
     if (task) task.reject(err);
+
+    // Drain any queued work onto surviving slots or inline fallback
+    if (!this.disposed && this.queue.length > 0) {
+      while (this.queue.length > 0) {
+        const idleSlot = this.slots.find((s) => !s.busy);
+        if (idleSlot) {
+          this.dispatch(idleSlot, this.queue.shift()!);
+        } else if (this.slots.length === 0) {
+          const next = this.queue.shift()!;
+          try {
+            const result = quantizeAndIndexFrame(
+              new Uint8Array(next.req.rgbaBuffer),
+              next.req.width,
+              next.req.height,
+              next.req.maxColors,
+              next.req.applyCpuDither,
+              next.req.changedMaskBuffer
+                ? new Uint8Array(next.req.changedMaskBuffer)
+                : null
+            );
+            next.resolve(result);
+          } catch (fallbackErr) {
+            next.reject(
+              fallbackErr instanceof Error ? fallbackErr : new Error('Frame quantization failed')
+            );
+          }
+        } else {
+          break;
+        }
+      }
+    }
   }
 
   dispose(): void {
@@ -180,6 +225,8 @@ export class QuantizeWorkerPool {
         slot.currentTask.reject(new Error('Worker pool disposed'));
         slot.currentTask = null;
       }
+      slot.worker.onmessage = null;
+      slot.worker.onerror = null;
       slot.worker.terminate();
     }
     this.slots.length = 0;

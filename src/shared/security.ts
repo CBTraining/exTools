@@ -85,7 +85,7 @@ export function isExtensionOwnedBlobUrl(
 }
 
 /**
- * Returns true only when two URLs share the exact same origin — limiting ambient cookie forwarding.
+ * Returns true only when two URLs share the exact same origin, limiting ambient cookie forwarding.
  */
 export function isSameOriginUrl(urlA?: string, urlB?: string): boolean {
   if (!urlA || !urlB) return false;

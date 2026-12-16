@@ -207,7 +207,7 @@ function bindEvents(): void {
   pickColorBtn.addEventListener('click', () => {
     const Ctor = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
     if (typeof Ctor !== 'function') {
-      flashStatus('EyeDropper unsupported');
+      flashStatus('Color picker unsupported');
       return;
     }
     void (async () => {

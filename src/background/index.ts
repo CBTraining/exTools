@@ -138,6 +138,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
+chrome.tabs.onRemoved.addListener((tabId) => {
+  imageShelfManager.handleTabRemoved(tabId);
+  jobManager.handleTabRemoved(tabId);
+});
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== DROP_VIDEO_PORT_NAME) return;
   if (!port.sender || !isExtensionOwnSender(port.sender, chrome.runtime.id)) {
