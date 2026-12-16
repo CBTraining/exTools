@@ -49,6 +49,9 @@ export type BackgroundMessage =
       type: 'GET_ACTIVE_IMAGE_SHELF';
     }
   | {
+      type: 'GET_DROP_ZONE_ENABLED';
+    }
+  | {
       type: 'GET_POPUP_STATE';
     }
   | {
@@ -142,6 +145,22 @@ export type OffscreenMessage =
       options: GifConversionOptions;
     }
   | {
+      type: 'OFFSCREEN_STREAM_VIDEO_START';
+      jobId: string;
+      mimeType: string;
+      totalBytes: number;
+      options: GifConversionOptions;
+    }
+  | {
+      type: 'OFFSCREEN_STREAM_VIDEO_CHUNK';
+      jobId: string;
+      base64Chunk: string;
+    }
+  | {
+      type: 'OFFSCREEN_STREAM_VIDEO_END';
+      jobId: string;
+    }
+  | {
       type: 'OFFSCREEN_CONVERT_IMAGE_URL';
       requestId: string;
       imageUrl: string;
@@ -169,6 +188,23 @@ export type OffscreenMessage =
   | {
       type: 'OFFSCREEN_CANCEL_JOB';
       jobId: string;
+    };
+
+export const DROP_VIDEO_PORT_NAME = 'extools-drop-video';
+
+export type DropVideoPortMessage =
+  | {
+      type: 'DROP_VIDEO_START';
+      filename: string;
+      mimeType: string;
+      totalBytes: number;
+    }
+  | {
+      type: 'DROP_VIDEO_CHUNK';
+      base64Chunk: string;
+    }
+  | {
+      type: 'DROP_VIDEO_END';
     };
 
 export interface PopupStateResponse {

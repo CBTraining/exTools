@@ -1,5 +1,9 @@
 import { createActionRegistry } from '../actions/index.js';
-import type { BackgroundMessage, PopupStateResponse } from '../shared/messages.js';
+import {
+  DROP_VIDEO_PORT_NAME,
+  type BackgroundMessage,
+  type PopupStateResponse,
+} from '../shared/messages.js';
 import {
   isExtensionOwnSender,
   isOffscreenSender,
@@ -70,6 +74,15 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && tab.active) {
     void imageShelfManager.syncShelfToTab(tabId, tab.url);
   }
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== DROP_VIDEO_PORT_NAME) return;
+  if (!port.sender || !isExtensionOwnSender(port.sender, chrome.runtime.id)) {
+    port.disconnect();
+    return;
+  }
+  jobManager.handleDroppedVideoPort(port);
 });
 
 chrome.runtime.onMessage.addListener(
@@ -162,6 +175,15 @@ chrome.runtime.onMessage.addListener(
         void imageShelfManager
           .getActiveShelf()
           .then((payload) => sendResponse({ payload }));
+        return true;
+      }
+
+      case 'GET_DROP_ZONE_ENABLED': {
+        if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
+          sendResponse({ enabled: false });
+          return false;
+        }
+        void getSettings().then((s) => sendResponse({ enabled: s.enableVideoDropZone }));
         return true;
       }
 

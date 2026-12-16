@@ -201,6 +201,9 @@ function createActionRegistry(deps) {
   return registry2;
 }
 
+// src/shared/messages.ts
+var DROP_VIDEO_PORT_NAME = "extools-drop-video";
+
 // src/shared/security.ts
 var MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024;
 var MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -277,7 +280,8 @@ var DEFAULT_SETTINGS = {
     enabled: true,
     autoDetectNativeCopy: true
   },
-  detectOverlayVideos: true
+  detectOverlayVideos: true,
+  enableVideoDropZone: true
 };
 function clampInt(val, min, max, fallback) {
   const n = Number(val);
@@ -350,7 +354,8 @@ function mergeSettings(stored) {
       enabled: typeof rawShelf?.enabled === "boolean" ? rawShelf.enabled : DEFAULT_SETTINGS.imageShelf.enabled,
       autoDetectNativeCopy: typeof rawShelf?.autoDetectNativeCopy === "boolean" ? rawShelf.autoDetectNativeCopy : DEFAULT_SETTINGS.imageShelf.autoDetectNativeCopy
     },
-    detectOverlayVideos: typeof stored.detectOverlayVideos === "boolean" ? stored.detectOverlayVideos : DEFAULT_SETTINGS.detectOverlayVideos
+    detectOverlayVideos: typeof stored.detectOverlayVideos === "boolean" ? stored.detectOverlayVideos : DEFAULT_SETTINGS.detectOverlayVideos,
+    enableVideoDropZone: typeof stored.enableVideoDropZone === "boolean" ? stored.enableVideoDropZone : DEFAULT_SETTINGS.enableVideoDropZone
   };
 }
 async function getSettings() {
@@ -376,7 +381,8 @@ async function saveSettings(patch) {
       ...current.imageShelf,
       ...patch.imageShelf ?? {}
     },
-    detectOverlayVideos: patch.detectOverlayVideos ?? current.detectOverlayVideos
+    detectOverlayVideos: patch.detectOverlayVideos ?? current.detectOverlayVideos,
+    enableVideoDropZone: patch.enableVideoDropZone ?? current.enableVideoDropZone
   });
   await chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next });
   return next;
@@ -1034,6 +1040,144 @@ var GifJobManager = class {
     );
     return true;
   }
+  /**
+   * Handles a chunked local video file dropped onto the exTools drop zone.
+   * Preserves original dimensions (maxWidth: 0), enforces a strict 50mb max size,
+   * converts locally with GPU/Web Workers, and auto-downloads the resulting gif.
+   */
+  handleDroppedVideoPort(port) {
+    const tabId = port.sender?.tab?.id;
+    const frameId = port.sender?.frameId ?? 0;
+    if (tabId === void 0) {
+      port.disconnect();
+      return;
+    }
+    let activeJob = null;
+    let totalBytes = 0;
+    let receivedBytes = 0;
+    let forwardChain = Promise.resolve();
+    let ended = false;
+    const failStream = (msg) => {
+      if (activeJob) {
+        this.failJob(activeJob.jobId, msg);
+        activeJob = null;
+      }
+      try {
+        port.disconnect();
+      } catch {
+      }
+    };
+    port.onMessage.addListener((raw) => {
+      if (!raw || typeof raw !== "object") return;
+      if (raw.type === "DROP_VIDEO_START") {
+        if (activeJob) return;
+        const declared = Number(raw.totalBytes);
+        if (!Number.isFinite(declared) || declared <= 0 || declared > 300 * 1024 * 1024) {
+          port.disconnect();
+          return;
+        }
+        totalBytes = declared;
+        const jobId = generateSecureToken("job");
+        const safeFilename = sanitizeGifFilename(
+          raw.filename.replace(/\.[a-z0-9]{1,6}$/i, ""),
+          "dropped_video"
+        );
+        const options = {
+          fps: 15,
+          maxWidth: 0,
+          // Original dimensions (adaptive optimizer only scales down if needed for <50mb)
+          maxColors: 256,
+          dither: true,
+          startTimeSec: 0,
+          endTimeSec: void 0,
+          // Full dropped video
+          maxBytes: 50 * 1024 * 1024,
+          // Strict 50mb ceiling
+          filename: safeFilename
+        };
+        const job = {
+          jobId,
+          tabId,
+          frameId,
+          options,
+          pageUrl: port.sender?.url ?? "",
+          triedInPageFallback: true,
+          cancelled: false,
+          releaseLease: acquireOffscreenLease()
+        };
+        activeJob = job;
+        this.jobs.set(jobId, job);
+        this.notifyTabProgress(tabId, frameId, {
+          jobId,
+          phase: "fetching",
+          percent: 3,
+          label: "Reading dropped video...",
+          detail: `${safeFilename} \xB7 original size \xB7 under 50mb`
+        });
+        forwardChain = forwardChain.then(async () => {
+          if (job.cancelled) return;
+          await this.sendToOffscreen({
+            type: "OFFSCREEN_STREAM_VIDEO_START",
+            jobId,
+            mimeType: raw.mimeType || "video/mp4",
+            totalBytes,
+            options
+          });
+        }).catch((err) => {
+          failStream(err instanceof Error ? err.message : "Failed to initialize converter");
+        });
+        return;
+      }
+      if (raw.type === "DROP_VIDEO_CHUNK") {
+        const job = activeJob;
+        if (!job || job.cancelled || ended) return;
+        const approxChunkBytes = Math.floor(raw.base64Chunk.length * 3 / 4);
+        receivedBytes += approxChunkBytes;
+        if (receivedBytes > 305 * 1024 * 1024) {
+          failStream("Dropped video exceeds 300 mb limit.");
+          return;
+        }
+        const pct = Math.min(9, Math.max(3, Math.round(3 + receivedBytes / Math.max(1, totalBytes) * 6)));
+        this.notifyTabProgress(tabId, frameId, {
+          jobId: job.jobId,
+          phase: "fetching",
+          percent: pct,
+          label: "Loading dropped video...",
+          detail: `${formatBytes(Math.min(receivedBytes, totalBytes))} / ${formatBytes(totalBytes)}`
+        });
+        forwardChain = forwardChain.then(async () => {
+          if (job.cancelled) return;
+          await this.sendToOffscreen({
+            type: "OFFSCREEN_STREAM_VIDEO_CHUNK",
+            jobId: job.jobId,
+            base64Chunk: raw.base64Chunk
+          });
+        }).catch((err) => {
+          failStream(err instanceof Error ? err.message : "Failed while transferring video");
+        });
+        return;
+      }
+      if (raw.type === "DROP_VIDEO_END") {
+        const job = activeJob;
+        if (!job || job.cancelled || ended) return;
+        ended = true;
+        forwardChain = forwardChain.then(async () => {
+          if (job.cancelled) return;
+          await this.sendToOffscreen({
+            type: "OFFSCREEN_STREAM_VIDEO_END",
+            jobId: job.jobId
+          });
+        }).catch((err) => {
+          failStream(err instanceof Error ? err.message : "Failed to start gif conversion");
+        });
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      if (activeJob && !ended && !activeJob.cancelled) {
+        this.cancelJob(activeJob.jobId, tabId);
+      }
+    });
+  }
   async launchJob(tabId, frameId, srcUrl, pageUrl, options) {
     const jobId = generateSecureToken("job");
     const job = {
@@ -1308,6 +1452,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void imageShelfManager.syncShelfToTab(tabId, tab.url);
   }
 });
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== DROP_VIDEO_PORT_NAME) return;
+  if (!port.sender || !isExtensionOwnSender(port.sender, chrome.runtime.id)) {
+    port.disconnect();
+    return;
+  }
+  jobManager.handleDroppedVideoPort(port);
+});
 chrome.runtime.onMessage.addListener(
   (rawMessage, sender, sendResponse) => {
     if (!rawMessage || typeof rawMessage !== "object") return false;
@@ -1379,6 +1531,14 @@ chrome.runtime.onMessage.addListener(
           return false;
         }
         void imageShelfManager.getActiveShelf().then((payload) => sendResponse({ payload }));
+        return true;
+      }
+      case "GET_DROP_ZONE_ENABLED": {
+        if (sender.tab?.id === void 0 || (sender.frameId ?? 0) !== 0) {
+          sendResponse({ enabled: false });
+          return false;
+        }
+        void getSettings().then((s) => sendResponse({ enabled: s.enableVideoDropZone }));
         return true;
       }
       case "DOWNLOAD_SHELF_PNG": {

@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     autoDetectNativeCopy: true,
   },
   detectOverlayVideos: true,
+  enableVideoDropZone: true,
 };
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
@@ -130,6 +131,10 @@ export function mergeSettings(
       typeof stored.detectOverlayVideos === 'boolean'
         ? stored.detectOverlayVideos
         : DEFAULT_SETTINGS.detectOverlayVideos,
+    enableVideoDropZone:
+      typeof stored.enableVideoDropZone === 'boolean'
+        ? stored.enableVideoDropZone
+        : DEFAULT_SETTINGS.enableVideoDropZone,
   };
 }
 
@@ -163,6 +168,8 @@ export async function saveSettings(
     },
     detectOverlayVideos:
       patch.detectOverlayVideos ?? current.detectOverlayVideos,
+    enableVideoDropZone:
+      patch.enableVideoDropZone ?? current.enableVideoDropZone,
   });
   await chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next });
   return next;

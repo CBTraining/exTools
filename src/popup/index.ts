@@ -16,6 +16,7 @@ const defaultMaxColorsEl = document.getElementById('defaultMaxColors') as HTMLSe
 const defaultMaxDurationEl = document.getElementById('defaultMaxDuration') as HTMLSelectElement;
 const defaultDitherEl = document.getElementById('defaultDither') as HTMLInputElement;
 const detectOverlayVideosEl = document.getElementById('detectOverlayVideos') as HTMLInputElement;
+const enableVideoDropZoneEl = document.getElementById('enableVideoDropZone') as HTMLInputElement;
 
 let currentSettings: ExtensionSettings | null = null;
 let statusTimer: number | null = null;
@@ -88,6 +89,7 @@ function renderSettingsControls(settings: ExtensionSettings): void {
   defaultMaxDurationEl.value = String(settings.gifDefaults.maxDurationSec);
   defaultDitherEl.checked = settings.gifDefaults.dither;
   detectOverlayVideosEl.checked = settings.detectOverlayVideos;
+  enableVideoDropZoneEl.checked = settings.enableVideoDropZone;
 }
 
 function renderRecentJobs(jobs: RecentJobRecord[]): void {
@@ -163,6 +165,7 @@ function bindEvents(): void {
         autoDetectNativeCopy: autoDetectNativeCopyEl.checked,
       },
       detectOverlayVideos: detectOverlayVideosEl.checked,
+      enableVideoDropZone: enableVideoDropZoneEl.checked,
     });
   };
 
@@ -175,6 +178,7 @@ function bindEvents(): void {
   defaultMaxDurationEl.addEventListener('change', syncAllSettings);
   defaultDitherEl.addEventListener('change', syncAllSettings);
   detectOverlayVideosEl.addEventListener('change', syncAllSettings);
+  enableVideoDropZoneEl.addEventListener('change', syncAllSettings);
 
   resetBtn.addEventListener('mousedown', () => {
     resetting = true;

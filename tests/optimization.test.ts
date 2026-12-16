@@ -148,3 +148,34 @@ describe('PNG fast-path & decompression-bomb guards', () => {
     expect(computeFastFingerprint(a)).not.toBe(computeFastFingerprint(b));
   });
 });
+
+describe('Video drop-zone file detection', () => {
+  it('recognizes dragged video files and ignores non-video files', async () => {
+    const { isDraggingVideoFile, extractDroppedVideoFile } = await import(
+      '../src/content/video-drop-zone.js'
+    );
+
+    const mp4Drag = {
+      dataTransfer: {
+        types: ['Files'],
+        items: [{ kind: 'file', type: 'video/mp4' }],
+      },
+    } as unknown as DragEvent;
+    expect(isDraggingVideoFile(mp4Drag)).toBe(true);
+
+    const pngDrag = {
+      dataTransfer: {
+        types: ['Files'],
+        items: [{ kind: 'file', type: 'image/png' }],
+      },
+    } as unknown as DragEvent;
+    expect(isDraggingVideoFile(pngDrag)).toBe(false);
+
+    const mkvFile = new File([new Uint8Array(64)], 'demo.mkv', { type: '' });
+    const txtFile = new File([new Uint8Array(64)], 'notes.txt', { type: 'text/plain' });
+    const dropEvt = {
+      dataTransfer: { files: [txtFile, mkvFile] },
+    } as unknown as DragEvent;
+    expect(extractDroppedVideoFile(dropEvt)?.name).toBe('demo.mkv');
+  });
+});

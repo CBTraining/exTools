@@ -22,6 +22,7 @@ var defaultMaxColorsEl = document.getElementById("defaultMaxColors");
 var defaultMaxDurationEl = document.getElementById("defaultMaxDuration");
 var defaultDitherEl = document.getElementById("defaultDither");
 var detectOverlayVideosEl = document.getElementById("detectOverlayVideos");
+var enableVideoDropZoneEl = document.getElementById("enableVideoDropZone");
 var currentSettings = null;
 var statusTimer = null;
 var resetting = false;
@@ -82,6 +83,7 @@ function renderSettingsControls(settings) {
   defaultMaxDurationEl.value = String(settings.gifDefaults.maxDurationSec);
   defaultDitherEl.checked = settings.gifDefaults.dither;
   detectOverlayVideosEl.checked = settings.detectOverlayVideos;
+  enableVideoDropZoneEl.checked = settings.enableVideoDropZone;
 }
 function renderRecentJobs(jobs) {
   recentListEl.textContent = "";
@@ -143,7 +145,8 @@ function bindEvents() {
         enabled: imageShelfEnabledEl.checked,
         autoDetectNativeCopy: autoDetectNativeCopyEl.checked
       },
-      detectOverlayVideos: detectOverlayVideosEl.checked
+      detectOverlayVideos: detectOverlayVideosEl.checked,
+      enableVideoDropZone: enableVideoDropZoneEl.checked
     });
   };
   imageShelfEnabledEl.addEventListener("change", syncAllSettings);
@@ -155,6 +158,7 @@ function bindEvents() {
   defaultMaxDurationEl.addEventListener("change", syncAllSettings);
   defaultDitherEl.addEventListener("change", syncAllSettings);
   detectOverlayVideosEl.addEventListener("change", syncAllSettings);
+  enableVideoDropZoneEl.addEventListener("change", syncAllSettings);
   resetBtn.addEventListener("mousedown", () => {
     resetting = true;
   });

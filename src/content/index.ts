@@ -1,10 +1,19 @@
-import type { BackgroundMessage, ContentMessage } from '../shared/messages.js';
+import {
+  DROP_VIDEO_PORT_NAME,
+  type BackgroundMessage,
+  type ContentMessage,
+  type DropVideoPortMessage,
+} from '../shared/messages.js';
 import { isBackgroundSender } from '../shared/security.js';
 import { derivePngFilename } from '../shared/storage.js';
 import type { ImageShelfPayload } from '../shared/types.js';
 import { CustomGifModal } from './custom-modal.js';
 import { ImageDockManager } from './image-dock.js';
 import { ToastManager } from './toast.js';
+import {
+  isDraggingVideoFile,
+  VideoDropZoneManager,
+} from './video-drop-zone.js';
 import {
   cancelInPageCapture,
   captureVideoInPage,
@@ -15,6 +24,8 @@ import {
 let lastRightClickedVideo: HTMLVideoElement | null = null;
 let lastHintSent: boolean | null = null;
 let tornDown = false;
+let dropZoneEnabled = true;
+let windowDragDepth = 0;
 
 interface PendingNativeCopy {
   suggestedFilename: string;
@@ -27,6 +38,7 @@ interface PendingNativeCopy {
 const MAX_NATIVE_COPY_ATTEMPTS = 3;
 const NATIVE_COPY_COOLDOWN_MS = 600;
 const NATIVE_COPY_WINDOW_MS = 10_000;
+const DROP_CHUNK_BYTES = 3 * 1024 * 1024; // 3 mb chunks (safe for 250mb+ videos)
 
 let pendingNativeImageCopy: PendingNativeCopy | null = null;
 let nativeCopyFallbackTimer: number | null = null;
@@ -49,6 +61,13 @@ function teardownOrphanedScript(): void {
   document.removeEventListener('contextmenu', onDocumentContextMenu, true);
   document.removeEventListener('copy', onDocumentCopy, true);
   document.removeEventListener('visibilitychange', onVisibilityChange);
+  window.removeEventListener('dragenter', onWindowDragEnter, true);
+  window.removeEventListener('dragover', onWindowDragOver, true);
+  window.removeEventListener('dragleave', onWindowDragLeave, true);
+  window.removeEventListener('drop', onWindowDropOrEnd, false);
+  window.removeEventListener('dragend', onWindowDropOrEnd, true);
+  window.removeEventListener('blur', onWindowDropOrEnd);
+  videoDropZone.hide();
 }
 
 /**
@@ -95,6 +114,97 @@ const imageDock = new ImageDockManager(
     sendToBackground({ type: 'DISMISS_IMAGE_SHELF', shelfToken });
   }
 );
+
+async function streamDroppedVideoFile(file: File): Promise<void> {
+  if (!isExtensionContextValid()) {
+    teardownOrphanedScript();
+    return;
+  }
+
+  let port: chrome.runtime.Port;
+  try {
+    port = chrome.runtime.connect({ name: DROP_VIDEO_PORT_NAME });
+  } catch {
+    teardownOrphanedScript();
+    return;
+  }
+
+  let disconnected = false;
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+  });
+
+  const post = (msg: DropVideoPortMessage) => {
+    if (disconnected) return;
+    port.postMessage(msg);
+  };
+
+  try {
+    post({
+      type: 'DROP_VIDEO_START',
+      filename: file.name || 'dropped_video.mp4',
+      mimeType: file.type || 'video/mp4',
+      totalBytes: file.size,
+    });
+
+    for (let offset = 0; offset < file.size; offset += DROP_CHUNK_BYTES) {
+      if (disconnected || tornDown) return;
+      const slice = file.slice(offset, Math.min(file.size, offset + DROP_CHUNK_BYTES));
+      const base64Chunk = await blobToBase64(slice);
+      post({
+        type: 'DROP_VIDEO_CHUNK',
+        base64Chunk,
+      });
+    }
+
+    if (!disconnected && !tornDown) {
+      post({ type: 'DROP_VIDEO_END' });
+    }
+  } catch {
+    try {
+      port.disconnect();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+const videoDropZone = new VideoDropZoneManager((file) => {
+  void streamDroppedVideoFile(file);
+});
+
+function onWindowDragEnter(event: DragEvent): void {
+  if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
+  if (!isDraggingVideoFile(event)) return;
+  windowDragDepth++;
+  videoDropZone.show();
+}
+
+function onWindowDragOver(event: DragEvent): void {
+  if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
+  if (windowDragDepth > 0) {
+    videoDropZone.refreshActivity();
+  } else if (isDraggingVideoFile(event)) {
+    windowDragDepth = 1;
+    videoDropZone.show();
+  }
+}
+
+function onWindowDragLeave(event: DragEvent): void {
+  if (tornDown) return;
+  if (windowDragDepth > 0) {
+    windowDragDepth--;
+    if (windowDragDepth === 0 || (event.clientX <= 0 && event.clientY <= 0)) {
+      windowDragDepth = 0;
+      videoDropZone.hide();
+    }
+  }
+}
+
+function onWindowDropOrEnd(): void {
+  windowDragDepth = 0;
+  videoDropZone.hide();
+}
 
 function findImageAtPoint(
   clientX: number,
@@ -337,6 +447,7 @@ function syncActiveShelf(): void {
 function onVisibilityChange(): void {
   if (document.visibilityState === 'visible') {
     syncActiveShelf();
+    syncDropZoneSetting();
   }
 }
 
@@ -435,8 +546,29 @@ if (isExtensionContextValid()) {
   );
 }
 
-// Sync any persistent active PNG shelf onto this tab on load or when tab becomes visible
+function syncDropZoneSetting(): void {
+  if (tornDown) return;
+  void safeSendMessage<{ enabled?: boolean }>({
+    type: 'GET_DROP_ZONE_ENABLED',
+  }).then((res) => {
+    if (res && typeof res.enabled === 'boolean') {
+      dropZoneEnabled = res.enabled;
+      if (!dropZoneEnabled) {
+        videoDropZone.hide();
+      }
+    }
+  });
+}
+
+// Sync persistent PNG shelf and video drop-zone preference on top frame
 if (window === window.top) {
   syncActiveShelf();
+  syncDropZoneSetting();
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('dragenter', onWindowDragEnter, true);
+  window.addEventListener('dragover', onWindowDragOver, true);
+  window.addEventListener('dragleave', onWindowDragLeave, true);
+  window.addEventListener('drop', onWindowDropOrEnd, false);
+  window.addEventListener('dragend', onWindowDropOrEnd, true);
+  window.addEventListener('blur', onWindowDropOrEnd);
 }

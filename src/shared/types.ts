@@ -29,6 +29,8 @@ export interface ExtensionSettings {
   imageShelf: ImageShelfSettings;
   /** Detect <video> elements hidden behind transparent player overlays on right-click */
   detectOverlayVideos: boolean;
+  /** Show a floating drop zone when dragging local video files into the browser window */
+  enableVideoDropZone: boolean;
 }
 
 export interface GifConversionOptions {

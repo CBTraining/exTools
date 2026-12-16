@@ -485,6 +485,110 @@ def run_e2e():
             print("[E2E] Swipe-away gesture dismissed PNG dock globally across both tabs!")
             page2.close()
 
+            # 7) Verify chunked dropped-video streaming pipeline (original size, 50mb max)
+            before_drop_gifs = set(download_dir.glob("*.gif"))
+            stream_result = sw.evaluate(
+                """async ({ tabId, srcUrl }) => {
+                  const capture = await chrome.tabs.sendMessage(tabId, {
+                    type: 'CAPTURE_VIDEO_IN_PAGE',
+                    jobId: 'e2e_drop_src',
+                    fallbackSrcUrl: srcUrl,
+                    options: {
+                      fps: 15,
+                      maxWidth: 0,
+                      maxColors: 256,
+                      dither: true,
+                      startTimeSec: 0,
+                      endTimeSec: 1.5,
+                      filename: 'dropped_demo.gif',
+                    },
+                  });
+                  if (!capture || !capture.ok) throw new Error('Failed to get test video bytes');
+
+                  const existing = await chrome.runtime.getContexts({
+                    contextTypes: ['OFFSCREEN_DOCUMENT'],
+                  });
+                  if (existing.length === 0) {
+                    await chrome.offscreen.createDocument({
+                      url: 'offscreen/offscreen.html',
+                      reasons: ['BLOBS', 'CLIPBOARD'],
+                      justification: 'E2E dropped video test',
+                    });
+                  }
+
+                  const b64 = capture.base64Data;
+                  const mid = Math.floor(b64.length / 2);
+                  // Split aligned to 4-char base64 boundary
+                  const splitAt = mid - (mid % 4);
+                  const chunk1 = b64.slice(0, splitAt);
+                  const chunk2 = b64.slice(splitAt);
+
+                  const result = await new Promise((resolve, reject) => {
+                    const listener = (msg) => {
+                      if (msg && msg.type === 'OFFSCREEN_JOB_COMPLETE' && msg.jobId === 'e2e_drop_stream') {
+                        chrome.runtime.onMessage.removeListener(listener);
+                        resolve(msg);
+                      } else if (msg && msg.type === 'OFFSCREEN_JOB_ERROR' && msg.jobId === 'e2e_drop_stream') {
+                        chrome.runtime.onMessage.removeListener(listener);
+                        reject(new Error(msg.error));
+                      }
+                    };
+                    chrome.runtime.onMessage.addListener(listener);
+                    chrome.runtime.sendMessage({
+                      type: 'OFFSCREEN_STREAM_VIDEO_START',
+                      jobId: 'e2e_drop_stream',
+                      mimeType: capture.mimeType || 'video/webm',
+                      totalBytes: Math.floor((b64.length * 3) / 4),
+                      options: {
+                        fps: 15,
+                        maxWidth: 0,
+                        maxColors: 256,
+                        dither: true,
+                        startTimeSec: 0,
+                        maxBytes: 50 * 1024 * 1024,
+                        filename: 'dropped_demo.gif',
+                      },
+                    });
+                    chrome.runtime.sendMessage({
+                      type: 'OFFSCREEN_STREAM_VIDEO_CHUNK',
+                      jobId: 'e2e_drop_stream',
+                      base64Chunk: chunk1,
+                    });
+                    chrome.runtime.sendMessage({
+                      type: 'OFFSCREEN_STREAM_VIDEO_CHUNK',
+                      jobId: 'e2e_drop_stream',
+                      base64Chunk: chunk2,
+                    });
+                    chrome.runtime.sendMessage({
+                      type: 'OFFSCREEN_STREAM_VIDEO_END',
+                      jobId: 'e2e_drop_stream',
+                    });
+                  });
+
+                  await chrome.downloads.download({
+                    url: result.downloadUrl,
+                    filename: 'dropped_demo.gif',
+                    saveAs: false,
+                  });
+                  return { width: result.width, height: result.height, bytes: result.bytes };
+                }""",
+                {"tabId": tab_id, "srcUrl": video_info["url"]},
+            )
+            assert stream_result["width"] == 320 and stream_result["height"] == 180
+            drop_gif = None
+            for _ in range(100):
+                diff = set(download_dir.glob("*.gif")) - before_drop_gifs
+                if diff:
+                    cand = next(iter(diff))
+                    if cand.stat().st_size > 0:
+                        drop_gif = cand
+                        break
+                time.sleep(0.2)
+            assert drop_gif is not None
+            drop_bytes = drop_gif.read_bytes()
+            assert drop_bytes[:6] == b"GIF89a" and drop_bytes[-1] == 0x3B
+            print(f"[E2E] Chunked dropped-video stream verified at original size: {stream_result}")
+
             context.close()
             print("[E2E] ALL CHECKS PASSED!")
     finally:

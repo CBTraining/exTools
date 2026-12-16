@@ -250,6 +250,157 @@ export class GifJobManager {
     return true;
   }
 
+  /**
+   * Handles a chunked local video file dropped onto the exTools drop zone.
+   * Preserves original dimensions (maxWidth: 0), enforces a strict 50mb max size,
+   * converts locally with GPU/Web Workers, and auto-downloads the resulting gif.
+   */
+  handleDroppedVideoPort(port: chrome.runtime.Port): void {
+    const tabId = port.sender?.tab?.id;
+    const frameId = port.sender?.frameId ?? 0;
+    if (tabId === undefined) {
+      port.disconnect();
+      return;
+    }
+
+    let activeJob: ActiveJob | null = null;
+    let totalBytes = 0;
+    let receivedBytes = 0;
+    let forwardChain: Promise<void> = Promise.resolve();
+    let ended = false;
+
+    const failStream = (msg: string) => {
+      if (activeJob) {
+        this.failJob(activeJob.jobId, msg);
+        activeJob = null;
+      }
+      try {
+        port.disconnect();
+      } catch {
+        // Ignore already disconnected
+      }
+    };
+
+    port.onMessage.addListener((raw: import('../shared/messages.js').DropVideoPortMessage) => {
+      if (!raw || typeof raw !== 'object') return;
+
+      if (raw.type === 'DROP_VIDEO_START') {
+        if (activeJob) return;
+        const declared = Number(raw.totalBytes);
+        if (!Number.isFinite(declared) || declared <= 0 || declared > 300 * 1024 * 1024) {
+          port.disconnect();
+          return;
+        }
+        totalBytes = declared;
+
+        const jobId = generateSecureToken('job');
+        const safeFilename = sanitizeGifFilename(
+          raw.filename.replace(/\.[a-z0-9]{1,6}$/i, ''),
+          'dropped_video'
+        );
+
+        const options: GifConversionOptions = {
+          fps: 15,
+          maxWidth: 0, // Original dimensions (adaptive optimizer only scales down if needed for <50mb)
+          maxColors: 256,
+          dither: true,
+          startTimeSec: 0,
+          endTimeSec: undefined, // Full dropped video
+          maxBytes: 50 * 1024 * 1024, // Strict 50mb ceiling
+          filename: safeFilename,
+        };
+
+        const job: ActiveJob = {
+          jobId,
+          tabId,
+          frameId,
+          options,
+          pageUrl: port.sender?.url ?? '',
+          triedInPageFallback: true,
+          cancelled: false,
+          releaseLease: acquireOffscreenLease(),
+        };
+        activeJob = job;
+        this.jobs.set(jobId, job);
+
+        this.notifyTabProgress(tabId, frameId, {
+          jobId,
+          phase: 'fetching',
+          percent: 3,
+          label: 'Reading dropped video...',
+          detail: `${safeFilename} · original size · under 50mb`,
+        });
+
+        forwardChain = forwardChain.then(async () => {
+          if (job.cancelled) return;
+          await this.sendToOffscreen({
+            type: 'OFFSCREEN_STREAM_VIDEO_START',
+            jobId,
+            mimeType: raw.mimeType || 'video/mp4',
+            totalBytes,
+            options,
+          });
+        }).catch((err) => {
+          failStream(err instanceof Error ? err.message : 'Failed to initialize converter');
+        });
+        return;
+      }
+
+      if (raw.type === 'DROP_VIDEO_CHUNK') {
+        const job = activeJob;
+        if (!job || job.cancelled || ended) return;
+        const approxChunkBytes = Math.floor((raw.base64Chunk.length * 3) / 4);
+        receivedBytes += approxChunkBytes;
+        if (receivedBytes > 305 * 1024 * 1024) {
+          failStream('Dropped video exceeds 300 mb limit.');
+          return;
+        }
+
+        const pct = Math.min(9, Math.max(3, Math.round(3 + (receivedBytes / Math.max(1, totalBytes)) * 6)));
+        this.notifyTabProgress(tabId, frameId, {
+          jobId: job.jobId,
+          phase: 'fetching',
+          percent: pct,
+          label: 'Loading dropped video...',
+          detail: `${formatBytes(Math.min(receivedBytes, totalBytes))} / ${formatBytes(totalBytes)}`,
+        });
+
+        forwardChain = forwardChain.then(async () => {
+          if (job.cancelled) return;
+          await this.sendToOffscreen({
+            type: 'OFFSCREEN_STREAM_VIDEO_CHUNK',
+            jobId: job.jobId,
+            base64Chunk: raw.base64Chunk,
+          });
+        }).catch((err) => {
+          failStream(err instanceof Error ? err.message : 'Failed while transferring video');
+        });
+        return;
+      }
+
+      if (raw.type === 'DROP_VIDEO_END') {
+        const job = activeJob;
+        if (!job || job.cancelled || ended) return;
+        ended = true;
+        forwardChain = forwardChain.then(async () => {
+          if (job.cancelled) return;
+          await this.sendToOffscreen({
+            type: 'OFFSCREEN_STREAM_VIDEO_END',
+            jobId: job.jobId,
+          });
+        }).catch((err) => {
+          failStream(err instanceof Error ? err.message : 'Failed to start gif conversion');
+        });
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      if (activeJob && !ended && !activeJob.cancelled) {
+        this.cancelJob(activeJob.jobId, tabId);
+      }
+    });
+  }
+
   private async launchJob(
     tabId: number,
     frameId: number,

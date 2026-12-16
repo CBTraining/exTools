@@ -1507,7 +1507,7 @@ function createOptimalFrameExtractor(outWidth, outHeight, srcWidth, srcHeight, d
 var MIN_WIDTH = 96;
 var MIN_HEIGHT = 54;
 var MIN_FPS = 5;
-var MAX_DEFAULT_ORIGINAL_WIDTH = 1280;
+var MAX_DEFAULT_ORIGINAL_WIDTH = 3840;
 function estimatedBytesPerPixel(maxColors) {
   if (maxColors <= 32) return 0.2;
   if (maxColors <= 64) return 0.28;
@@ -2013,6 +2013,16 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
 // src/offscreen/index.ts
 var cancelledJobs = /* @__PURE__ */ new Set();
 var activeFetchControllers = /* @__PURE__ */ new Map();
+var incomingVideoStreams = /* @__PURE__ */ new Map();
+function base64ToUint8Array(base64) {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 function sendToBackground(msg) {
   chrome.runtime.sendMessage(msg).catch(() => {
   });
@@ -2181,6 +2191,63 @@ chrome.runtime.onMessage.addListener(
         );
         return false;
       }
+      case "OFFSCREEN_STREAM_VIDEO_START": {
+        const { jobId, mimeType, totalBytes, options } = rawMessage;
+        if (totalBytes > MAX_FETCH_VIDEO_BYTES) {
+          sendToBackground({
+            type: "OFFSCREEN_JOB_ERROR",
+            jobId,
+            error: `Video exceeds maximum allowed size (${formatBytes(MAX_FETCH_VIDEO_BYTES)}).`
+          });
+          return false;
+        }
+        incomingVideoStreams.set(jobId, {
+          mimeType: mimeType && mimeType.startsWith("video/") ? mimeType : "video/mp4",
+          options,
+          chunks: [],
+          receivedBytes: 0
+        });
+        return false;
+      }
+      case "OFFSCREEN_STREAM_VIDEO_CHUNK": {
+        const stream = incomingVideoStreams.get(rawMessage.jobId);
+        if (!stream || cancelledJobs.has(rawMessage.jobId)) {
+          incomingVideoStreams.delete(rawMessage.jobId);
+          return false;
+        }
+        try {
+          const bytes = base64ToUint8Array(rawMessage.base64Chunk);
+          stream.receivedBytes += bytes.byteLength;
+          if (stream.receivedBytes > MAX_FETCH_VIDEO_BYTES) {
+            incomingVideoStreams.delete(rawMessage.jobId);
+            sendToBackground({
+              type: "OFFSCREEN_JOB_ERROR",
+              jobId: rawMessage.jobId,
+              error: `Video exceeds maximum allowed size (${formatBytes(MAX_FETCH_VIDEO_BYTES)}).`
+            });
+            return false;
+          }
+          stream.chunks.push(bytes);
+        } catch (err) {
+          incomingVideoStreams.delete(rawMessage.jobId);
+          sendToBackground({
+            type: "OFFSCREEN_JOB_ERROR",
+            jobId: rawMessage.jobId,
+            error: err instanceof Error ? err.message : "Failed to decode dropped video chunk"
+          });
+        }
+        return false;
+      }
+      case "OFFSCREEN_STREAM_VIDEO_END": {
+        const stream = incomingVideoStreams.get(rawMessage.jobId);
+        incomingVideoStreams.delete(rawMessage.jobId);
+        if (!stream || cancelledJobs.has(rawMessage.jobId)) {
+          return false;
+        }
+        const blob = new Blob(stream.chunks, { type: stream.mimeType });
+        void runConversionJob(rawMessage.jobId, async () => blob, stream.options);
+        return false;
+      }
       case "OFFSCREEN_CONVERT_IMAGE_URL": {
         const { requestId, imageUrl, includeCredentials } = rawMessage;
         void (async () => {
@@ -2273,6 +2340,7 @@ chrome.runtime.onMessage.addListener(
       }
       case "OFFSCREEN_CANCEL_JOB": {
         cancelledJobs.add(rawMessage.jobId);
+        incomingVideoStreams.delete(rawMessage.jobId);
         const ctrl = activeFetchControllers.get(rawMessage.jobId);
         if (ctrl) {
           ctrl.abort();

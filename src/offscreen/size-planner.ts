@@ -12,7 +12,7 @@ export interface EncodePlan {
 const MIN_WIDTH = 96;
 const MIN_HEIGHT = 54;
 const MIN_FPS = 5;
-const MAX_DEFAULT_ORIGINAL_WIDTH = 1280;
+const MAX_DEFAULT_ORIGINAL_WIDTH = 3840;
 
 /**
  * Empirical average bytes per pixel per frame for LZW-compressed video GIFs.
