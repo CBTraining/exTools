@@ -3,7 +3,6 @@ import type { ImageShelfPayload } from '../shared/types.js';
 import { ensureQuicksandLoaded, EXTOOLS_FONT_FAMILY } from './font-loader.js';
 
 const DOCK_HOST_ID = 'extools-image-dock-host';
-const AUTO_HIDE_MS = 18000;
 
 const DOCK_STYLES = `
   :host {
@@ -33,12 +32,19 @@ const DOCK_STYLES = `
     border: 1px solid rgba(255, 255, 255, 0.13);
     border-radius: 13px;
     overflow: hidden;
-    animation: cc-dock-in 0.26s cubic-bezier(0.16, 1, 0.3, 1);
-    transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease;
+    touch-action: none;
+    animation: cc-dock-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease;
   }
 
   .card:hover {
     border-color: rgba(163, 230, 53, 0.38);
+  }
+
+  .card.swiping {
+    transition: border-color 0.18s ease;
+    cursor: grabbing;
+    user-select: none;
   }
 
   .card.dragging {
@@ -49,7 +55,14 @@ const DOCK_STYLES = `
 
   .card.closing {
     opacity: 0;
-    transform: translateY(-8px) scale(0.97);
+    transform: translateX(36px) scale(0.97);
+    pointer-events: none;
+  }
+
+  .card.closing-up {
+    opacity: 0;
+    transform: translateY(-44px) scale(0.96);
+    pointer-events: none;
   }
 
   @keyframes cc-dock-in {
@@ -69,6 +82,12 @@ const DOCK_STYLES = `
     justify-content: space-between;
     padding: 8px 10px 6px;
     gap: 8px;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .top-row:active {
+    cursor: grabbing;
   }
 
   .title-wrap {
@@ -102,7 +121,7 @@ const DOCK_STYLES = `
     border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.04);
-    color: rgba(255, 255, 255, 0.7);
+    color: rgba(255, 255, 255, 0.72);
     font-size: 14px;
     line-height: 1;
     cursor: pointer;
@@ -171,7 +190,7 @@ const DOCK_STYLES = `
     color: rgba(255, 255, 255, 0.9);
     pointer-events: none;
     white-space: nowrap;
-    transition: opacity 0.16s ease, transform 0.16s ease;
+    transition: opacity 0.16s ease;
   }
 
   .card.dragging .drag-hint {
@@ -184,6 +203,8 @@ const DOCK_STYLES = `
     justify-content: space-between;
     padding: 8px 10px 9px;
     gap: 8px;
+    cursor: grab;
+    user-select: none;
   }
 
   .meta-text {
@@ -234,29 +255,10 @@ const DOCK_STYLES = `
     transform: scale(0.95);
   }
 
-  .timer-track {
-    height: 3px;
+  .accent-line {
+    height: 2px;
     width: 100%;
-    background: rgba(255, 255, 255, 0.08);
-    overflow: hidden;
-  }
-
-  .timer-fill {
-    height: 100%;
-    width: 100%;
-    transform-origin: left center;
     background: linear-gradient(90deg, #a3e635 0%, #2dd4bf 52%, #a855f7 100%);
-    animation: cc-countdown ${AUTO_HIDE_MS}ms linear forwards;
-  }
-
-  .card:hover .timer-fill,
-  .card.dragging .timer-fill {
-    animation-play-state: paused;
-  }
-
-  @keyframes cc-countdown {
-    from { transform: scaleX(1); }
-    to { transform: scaleX(0); }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -333,23 +335,36 @@ function base64ToPngBlob(base64: string): Blob {
 
 export class ImageDockManager {
   private host: HTMLDivElement | null = null;
+  private cardEl: HTMLDivElement | null = null;
   private activeBlobUrl: string | null = null;
   private activeShelfToken: string | null = null;
-  private hideTimer: number | null = null;
-  private remainingMs = AUTO_HIDE_MS;
-  private timerStartedAt = 0;
-  private paused = false;
+  private dismissing = false;
+  private wheelResetTimer: number | null = null;
   private readonly onPageHideBound: () => void;
 
   constructor(
     private readonly onDownloadPng: (shelfToken: string) => void,
     private readonly onDismissShelf: (shelfToken: string) => void
   ) {
-    this.onPageHideBound = () => this.disposeCurrent();
+    // Only clean up this tab's local blob URL on navigation — never dismiss the global shelf
+    this.onPageHideBound = () => this.cleanupLocalDom();
   }
 
   show(payload: ImageShelfPayload, writeToClipboard: boolean): void {
-    this.disposeCurrent();
+    // Idempotent: if this exact shelf is already mounted on this tab, avoid flickering
+    if (
+      this.activeShelfToken === payload.shelfToken &&
+      this.host &&
+      document.getElementById(DOCK_HOST_ID) &&
+      !this.dismissing
+    ) {
+      if (writeToClipboard) {
+        void this.tryCopyBlobToClipboard(base64ToPngBlob(payload.pngBase64));
+      }
+      return;
+    }
+
+    this.cleanupLocalDom();
     ensureQuicksandLoaded();
 
     const pngBlob = base64ToPngBlob(payload.pngBase64);
@@ -357,6 +372,7 @@ export class ImageDockManager {
     const blobUrl = URL.createObjectURL(pngBlob);
     this.activeBlobUrl = blobUrl;
     this.activeShelfToken = payload.shelfToken;
+    this.dismissing = false;
 
     if (writeToClipboard) {
       void this.tryCopyBlobToClipboard(pngBlob);
@@ -372,8 +388,9 @@ export class ImageDockManager {
 
     const card = document.createElement('div');
     card.className = 'card';
+    this.cardEl = card;
 
-    // Top bar
+    // Top bar (pointer-swipeable to dismiss)
     const topRow = document.createElement('div');
     topRow.className = 'top-row';
 
@@ -392,11 +409,11 @@ export class ImageDockManager {
     closeBtn.className = 'close-btn';
     closeBtn.textContent = '×';
     closeBtn.title = 'Dismiss';
-    closeBtn.addEventListener('click', () => this.dismiss(card));
+    closeBtn.addEventListener('click', () => this.dismissUser('right'));
     topRow.appendChild(closeBtn);
     card.appendChild(topRow);
 
-    // Draggable thumbnail stage
+    // Draggable thumbnail stage (drag out as real PNG file)
     const stage = document.createElement('div');
     stage.className = 'thumb-stage';
     stage.draggable = true;
@@ -414,12 +431,8 @@ export class ImageDockManager {
     dragHint.textContent = 'Drag out as png';
     stage.appendChild(dragHint);
 
-    // Single listener on `stage` catches drags on both `img` (bubbling) and `stage`
-    // without adding duplicate File entries to dataTransfer.items
     const onDragStart = (event: DragEvent) => {
       card.classList.add('dragging');
-      this.pauseCountdown();
-
       const dt = event.dataTransfer;
       if (!dt) return;
       dt.effectAllowed = 'copy';
@@ -434,7 +447,7 @@ export class ImageDockManager {
       try {
         dt.setData('DownloadURL', `image/png:${payload.filename}:${blobUrl}`);
       } catch {
-        // Ignore if blocked by strict environment
+        // Ignore if blocked
       }
 
       try {
@@ -447,15 +460,13 @@ export class ImageDockManager {
 
     const onDragEnd = () => {
       card.classList.remove('dragging');
-      this.resumeCountdown(card);
     };
 
     stage.addEventListener('dragstart', onDragStart);
     stage.addEventListener('dragend', onDragEnd);
-
     card.appendChild(stage);
 
-    // Metadata + compact Save / Copy buttons
+    // Metadata + compact Save / Copy buttons (frame is also pointer-swipeable)
     const metaRow = document.createElement('div');
     metaRow.className = 'meta-row';
 
@@ -504,26 +515,187 @@ export class ImageDockManager {
     metaRow.appendChild(btnGroup);
     card.appendChild(metaRow);
 
-    // Subtle lime -> teal -> purple auto-hide countdown hairline
-    const timerTrack = document.createElement('div');
-    timerTrack.className = 'timer-track';
-    const timerFill = document.createElement('div');
-    timerFill.className = 'timer-fill';
-    timerTrack.appendChild(timerFill);
-    card.appendChild(timerTrack);
+    // Subtle lime -> teal -> purple static hairline
+    const accentLine = document.createElement('div');
+    accentLine.className = 'accent-line';
+    card.appendChild(accentLine);
 
-    card.addEventListener('mouseenter', () => this.pauseCountdown());
-    card.addEventListener('mouseleave', () => this.resumeCountdown(card));
+    this.attachSwipeToDismiss(card, stage);
 
     shadow.appendChild(card);
     (document.documentElement || document.body).appendChild(host);
     this.host = host;
 
     window.addEventListener('pagehide', this.onPageHideBound, { once: true });
+  }
 
-    this.remainingMs = AUTO_HIDE_MS;
-    this.paused = false;
-    this.startCountdown(card);
+  /**
+   * Supports dismissing the card by:
+   *  1) Pointer swipe right or up on the card chrome (outside thumbnail drag & buttons)
+   *  2) Horizontal two-finger trackpad swipe (`wheel` deltaX) anywhere on the card
+   */
+  private attachSwipeToDismiss(card: HTMLDivElement, stage: HTMLDivElement): void {
+    let pointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let lastDx = 0;
+    let lastDy = 0;
+
+    card.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (e.button !== 0 || this.dismissing) return;
+      const target = e.target as Node | null;
+      if (!target) return;
+      // Do not hijack thumbnail PNG drag-out or button clicks
+      if (stage.contains(target)) return;
+      if (target instanceof Element && target.closest('button')) return;
+
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      startTime = performance.now();
+      lastDx = 0;
+      lastDy = 0;
+      card.setPointerCapture(pointerId);
+      card.classList.add('swiping');
+    });
+
+    card.addEventListener('pointermove', (e: PointerEvent) => {
+      if (pointerId === null || e.pointerId !== pointerId || this.dismissing) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      lastDx = dx;
+      lastDy = dy;
+
+      // Rubber-band left/down, smooth 1:1 tracking right or up
+      const tx = dx >= 0 ? dx : dx * 0.2;
+      const ty = dy <= 0 ? dy : dy * 0.2;
+      const progress = Math.min(1, Math.max(tx / 120, -ty / 90));
+      card.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      card.style.opacity = String(Math.max(0.25, 1 - progress * 0.65));
+    });
+
+    const finishPointerSwipe = (e: PointerEvent) => {
+      if (pointerId === null || e.pointerId !== pointerId) return;
+      try {
+        card.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore if capture already lost
+      }
+      pointerId = null;
+      card.classList.remove('swiping');
+
+      const elapsed = Math.max(16, performance.now() - startTime);
+      const vx = lastDx / elapsed;
+      const vy = lastDy / elapsed;
+
+      if (lastDx > 60 || (lastDx > 24 && vx > 0.42)) {
+        this.dismissUser('right');
+      } else if (lastDy < -50 || (lastDy < -20 && vy < -0.42)) {
+        this.dismissUser('up');
+      } else {
+        card.style.transform = '';
+        card.style.opacity = '';
+      }
+    };
+
+    card.addEventListener('pointerup', finishPointerSwipe);
+    card.addEventListener('pointercancel', finishPointerSwipe);
+
+    // Two-finger trackpad horizontal swipe away
+    let wheelAccumX = 0;
+    card.addEventListener(
+      'wheel',
+      (e: WheelEvent) => {
+        if (this.dismissing) return;
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 2) {
+          return;
+        }
+        e.preventDefault();
+
+        // Support swiping right cleanly (standard or natural trackpad deltaX)
+        wheelAccumX += Math.abs(e.deltaX);
+        const visualX = Math.min(140, wheelAccumX * 0.9);
+        card.style.transform = `translate3d(${visualX}px, 0, 0)`;
+        card.style.opacity = String(Math.max(0.25, 1 - (visualX / 130) * 0.65));
+
+        if (this.wheelResetTimer !== null) {
+          window.clearTimeout(this.wheelResetTimer);
+        }
+
+        if (wheelAccumX >= 72) {
+          wheelAccumX = 0;
+          this.dismissUser('right');
+          return;
+        }
+
+        this.wheelResetTimer = window.setTimeout(() => {
+          wheelAccumX = 0;
+          if (!this.dismissing) {
+            card.style.transform = '';
+            card.style.opacity = '';
+          }
+        }, 160);
+      },
+      { passive: false }
+    );
+  }
+
+  /**
+   * Called when background broadcasts HIDE_IMAGE_SHELF (dismissed from another tab).
+   */
+  hideFromRemote(shelfToken?: string): void {
+    if (shelfToken && this.activeShelfToken && shelfToken !== this.activeShelfToken) {
+      return;
+    }
+    this.animateAndCleanup('right', false);
+  }
+
+  private dismissUser(direction: 'right' | 'up'): void {
+    this.animateAndCleanup(direction, true);
+  }
+
+  private animateAndCleanup(direction: 'right' | 'up', notifyBackground: boolean): void {
+    if (this.dismissing) return;
+    this.dismissing = true;
+
+    const token = this.activeShelfToken;
+    if (notifyBackground && token) {
+      this.onDismissShelf(token);
+    }
+
+    const card = this.cardEl;
+    if (card) {
+      card.style.transform = '';
+      card.style.opacity = '';
+      card.classList.add(direction === 'up' ? 'closing-up' : 'closing');
+      window.setTimeout(() => {
+        this.cleanupLocalDom();
+      }, 210);
+    } else {
+      this.cleanupLocalDom();
+    }
+  }
+
+  private cleanupLocalDom(): void {
+    window.removeEventListener('pagehide', this.onPageHideBound);
+    if (this.wheelResetTimer !== null) {
+      window.clearTimeout(this.wheelResetTimer);
+      this.wheelResetTimer = null;
+    }
+    if (this.activeBlobUrl) {
+      URL.revokeObjectURL(this.activeBlobUrl);
+      this.activeBlobUrl = null;
+    }
+    this.activeShelfToken = null;
+    this.cardEl = null;
+    this.dismissing = false;
+    if (this.host) {
+      this.host.remove();
+      this.host = null;
+    }
+    const existing = document.getElementById(DOCK_HOST_ID);
+    if (existing) existing.remove();
   }
 
   private async tryCopyBlobToClipboard(pngBlob: Blob): Promise<boolean> {
@@ -542,66 +714,5 @@ export class ImageDockManager {
       // Document may not be focused; ignore cleanly
     }
     return false;
-  }
-
-  private startCountdown(card: HTMLDivElement): void {
-    if (this.hideTimer !== null) {
-      window.clearTimeout(this.hideTimer);
-    }
-    this.timerStartedAt = Date.now();
-    this.hideTimer = window.setTimeout(() => {
-      this.dismiss(card);
-    }, this.remainingMs);
-  }
-
-  private pauseCountdown(): void {
-    if (this.paused) return;
-    this.paused = true;
-    if (this.hideTimer !== null) {
-      window.clearTimeout(this.hideTimer);
-      this.hideTimer = null;
-      const elapsed = Date.now() - this.timerStartedAt;
-      this.remainingMs = Math.max(1200, this.remainingMs - elapsed);
-    }
-  }
-
-  private resumeCountdown(card: HTMLDivElement): void {
-    if (!this.paused) return;
-    this.paused = false;
-    this.startCountdown(card);
-  }
-
-  private dismiss(card: HTMLDivElement): void {
-    if (this.hideTimer !== null) {
-      window.clearTimeout(this.hideTimer);
-      this.hideTimer = null;
-    }
-    card.classList.add('closing');
-    window.setTimeout(() => {
-      this.disposeCurrent();
-    }, 200);
-  }
-
-  private disposeCurrent(): void {
-    window.removeEventListener('pagehide', this.onPageHideBound);
-    if (this.hideTimer !== null) {
-      window.clearTimeout(this.hideTimer);
-      this.hideTimer = null;
-    }
-    if (this.activeShelfToken) {
-      const token = this.activeShelfToken;
-      this.activeShelfToken = null;
-      this.onDismissShelf(token);
-    }
-    if (this.activeBlobUrl) {
-      URL.revokeObjectURL(this.activeBlobUrl);
-      this.activeBlobUrl = null;
-    }
-    if (this.host) {
-      this.host.remove();
-      this.host = null;
-    }
-    const existing = document.getElementById(DOCK_HOST_ID);
-    if (existing) existing.remove();
   }
 }

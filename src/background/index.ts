@@ -54,6 +54,24 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   })();
 });
 
+// Keep the active PNG shelf visible as the user switches between tabs or navigates
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void (async () => {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      await imageShelfManager.syncShelfToTab(tabId, tab.url);
+    } catch {
+      // Tab may have closed
+    }
+  })();
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && tab.active) {
+    void imageShelfManager.syncShelfToTab(tabId, tab.url);
+  }
+});
+
 chrome.runtime.onMessage.addListener(
   (
     rawMessage: BackgroundMessage,
@@ -136,22 +154,31 @@ chrome.runtime.onMessage.addListener(
         return true;
       }
 
+      case 'GET_ACTIVE_IMAGE_SHELF': {
+        if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
+          sendResponse({ payload: null });
+          return false;
+        }
+        void imageShelfManager
+          .getActiveShelf()
+          .then((payload) => sendResponse({ payload }));
+        return true;
+      }
+
       case 'DOWNLOAD_SHELF_PNG': {
-        const tabId = sender.tab?.id;
-        if (tabId === undefined) {
+        if (sender.tab?.id === undefined) {
           sendResponse({ ok: false });
           return false;
         }
         void imageShelfManager
-          .downloadShelfPng(tabId, rawMessage.shelfToken)
+          .downloadShelfPng(rawMessage.shelfToken)
           .then((ok) => sendResponse({ ok }));
         return true;
       }
 
       case 'DISMISS_IMAGE_SHELF': {
-        const tabId = sender.tab?.id;
-        if (tabId !== undefined) {
-          imageShelfManager.dismissShelf(tabId, rawMessage.shelfToken);
+        if (sender.tab?.id !== undefined) {
+          void imageShelfManager.dismissShelf(rawMessage.shelfToken);
         }
         return false;
       }

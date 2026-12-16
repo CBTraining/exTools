@@ -345,6 +345,12 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
 
+      case 'HIDE_IMAGE_SHELF': {
+        imageDock.hideFromRemote(rawMessage.shelfToken);
+        sendResponse({ ok: true });
+        return false;
+      }
+
       case 'CAPTURE_VIDEO_IN_PAGE': {
         void captureVideoInPage(
           rawMessage.jobId,
@@ -367,3 +373,30 @@ chrome.runtime.onMessage.addListener(
     }
   }
 );
+
+// Sync any persistent active PNG shelf onto this tab on load or when tab becomes visible
+if (window === window.top) {
+  const syncActiveShelf = () => {
+    chrome.runtime
+      .sendMessage({ type: 'GET_ACTIVE_IMAGE_SHELF' } satisfies BackgroundMessage)
+      .then((res: unknown) => {
+        const payload = (res as { payload?: import('../shared/types.js').ImageShelfPayload | null } | null)
+          ?.payload;
+        if (payload) {
+          imageDock.show(payload, false);
+        } else {
+          imageDock.hideFromRemote();
+        }
+      })
+      .catch(() => {
+        // Ignore if extension context invalidated
+      });
+  };
+
+  syncActiveShelf();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncActiveShelf();
+    }
+  });
+}

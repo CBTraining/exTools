@@ -46,6 +46,9 @@ export type BackgroundMessage =
       shelfToken: string;
     }
   | {
+      type: 'GET_ACTIVE_IMAGE_SHELF';
+    }
+  | {
       type: 'GET_POPUP_STATE';
     }
   | {
@@ -117,6 +120,10 @@ export type ContentMessage =
       type: 'SHOW_IMAGE_SHELF';
       payload: ImageShelfPayload;
       writeToClipboard: boolean;
+    }
+  | {
+      type: 'HIDE_IMAGE_SHELF';
+      shelfToken?: string;
     };
 
 export type OffscreenMessage =

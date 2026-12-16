@@ -536,7 +536,8 @@ async function ensureOffscreenDocument() {
 }
 
 // src/background/image-shelf-manager.ts
-var MAX_ACTIVE_SHELVES = 8;
+var SESSION_SHELF_KEY = "extools_active_shelf_v1";
+var MAX_SESSION_STORE_BASE64_CHARS = 75e5;
 var TAB_COPY_COOLDOWN_MS = 350;
 function generateToken(prefix) {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -548,28 +549,38 @@ function generateToken(prefix) {
 }
 var ImageShelfManager = class {
   pendingRequests = /* @__PURE__ */ new Map();
-  activeShelves = /* @__PURE__ */ new Map();
   tabInFlight = /* @__PURE__ */ new Set();
   tabLastTrigger = /* @__PURE__ */ new Map();
+  currentShelf = null;
+  hydratedFromSession = false;
   lastClipboardFingerprint = null;
-  pruneExpiredShelves() {
-    const now = Date.now();
-    for (const [token, rec] of this.activeShelves) {
-      if (rec.expiresAt <= now) {
-        this.activeShelves.delete(token);
+  async ensureHydrated() {
+    if (this.currentShelf) return this.currentShelf;
+    if (this.hydratedFromSession) return null;
+    this.hydratedFromSession = true;
+    try {
+      if (chrome.storage?.session) {
+        const res = await chrome.storage.session.get(SESSION_SHELF_KEY);
+        const stored = res[SESSION_SHELF_KEY];
+        if (stored && typeof stored.shelfToken === "string" && stored.pngBase64) {
+          this.currentShelf = stored;
+        }
       }
+    } catch {
     }
-    while (this.activeShelves.size > MAX_ACTIVE_SHELVES) {
-      const oldestKey = this.activeShelves.keys().next().value;
-      if (!oldestKey) break;
-      this.activeShelves.delete(oldestKey);
-    }
+    return this.currentShelf;
   }
-  evictShelvesForTab(tabId) {
-    for (const [token, rec] of this.activeShelves) {
-      if (rec.tabId === tabId) {
-        this.activeShelves.delete(token);
+  async persistShelf(payload) {
+    this.currentShelf = payload;
+    this.hydratedFromSession = true;
+    try {
+      if (!chrome.storage?.session) return;
+      if (payload && payload.pngBase64.length <= MAX_SESSION_STORE_BASE64_CHARS) {
+        await chrome.storage.session.set({ [SESSION_SHELF_KEY]: payload });
+      } else {
+        await chrome.storage.session.remove(SESSION_SHELF_KEY);
       }
+    } catch {
     }
   }
   tryAcquireTabSlot(tabId) {
@@ -585,10 +596,15 @@ var ImageShelfManager = class {
   releaseTabSlot(tabId) {
     this.tabInFlight.delete(tabId);
   }
-  async sendToTopFrame(tabId, message) {
+  isScriptableUrl(url) {
+    if (!url) return false;
+    return /^https?:\/\//i.test(url) || /^file:\/\//i.test(url);
+  }
+  async sendToTopFrame(tabId, message, allowInject = true) {
     try {
       await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
     } catch {
+      if (!allowInject) return;
       try {
         await chrome.scripting.executeScript({
           target: { tabId, frameIds: [0] },
@@ -636,24 +652,15 @@ var ImageShelfManager = class {
     pending.releaseLease();
     pending.resolve(payload);
   }
-  async showShelfOnTab(tabId, res, filename, writeToClipboard) {
+  async activateGlobalShelf(sourceTabId, res, filename, writeToClipboard) {
     if (!res.ok || !res.pngBase64 || !res.width || !res.height || !res.bytes) {
       return;
     }
     if (res.fingerprint) {
       this.lastClipboardFingerprint = res.fingerprint;
     }
-    this.evictShelvesForTab(tabId);
-    this.pruneExpiredShelves();
     const safeFilename = sanitizePngFilename(filename);
     const shelfToken = generateToken("shelf");
-    this.activeShelves.set(shelfToken, {
-      token: shelfToken,
-      tabId,
-      pngBase64: res.pngBase64,
-      filename: safeFilename,
-      expiresAt: Date.now() + SHELF_TOKEN_TTL_MS
-    });
     const payload = {
       shelfToken,
       pngBase64: res.pngBase64,
@@ -662,16 +669,57 @@ var ImageShelfManager = class {
       bytes: res.bytes,
       filename: safeFilename
     };
-    await this.sendToTopFrame(tabId, {
+    await this.persistShelf(payload);
+    await this.sendToTopFrame(sourceTabId, {
       type: "SHOW_IMAGE_SHELF",
       payload,
       writeToClipboard
     });
   }
-  dismissShelf(tabId, shelfToken) {
-    const rec = this.activeShelves.get(shelfToken);
-    if (rec && rec.tabId === tabId) {
-      this.activeShelves.delete(shelfToken);
+  /**
+   * Returns the active global PNG shelf so newly loaded tabs render it immediately.
+   */
+  async getActiveShelf() {
+    return await this.ensureHydrated();
+  }
+  /**
+   * Called on tab activation or navigation so the persistent PNG shelf follows the user between tabs.
+   */
+  async syncShelfToTab(tabId, tabUrl) {
+    const shelf = await this.ensureHydrated();
+    if (!shelf) return;
+    if (tabUrl && !this.isScriptableUrl(tabUrl)) return;
+    await this.sendToTopFrame(
+      tabId,
+      {
+        type: "SHOW_IMAGE_SHELF",
+        payload: shelf,
+        writeToClipboard: false
+      },
+      true
+    );
+  }
+  /**
+   * Dismisses the global PNG shelf everywhere when the user clicks × or swipes it away.
+   */
+  async dismissShelf(shelfToken) {
+    const current = await this.ensureHydrated();
+    if (!current || current.shelfToken !== shelfToken) {
+      return;
+    }
+    await this.persistShelf(null);
+    try {
+      const tabs = await chrome.tabs.query({});
+      await Promise.all(
+        tabs.filter((t) => t.id !== void 0 && this.isScriptableUrl(t.url)).map(
+          (t) => this.sendToTopFrame(
+            t.id,
+            { type: "HIDE_IMAGE_SHELF", shelfToken },
+            false
+          )
+        )
+      );
+    } catch {
     }
   }
   /**
@@ -701,7 +749,7 @@ var ImageShelfManager = class {
       imageUrl,
       includeCredentials: isSameOriginUrl(imageUrl, pageUrl)
     });
-    await this.showShelfOnTab(tabId, res, filename, true);
+    await this.activateGlobalShelf(tabId, res, filename, true);
   }
   /**
    * Triggered when user copies an image via trusted Ctrl/Cmd+C.
@@ -720,7 +768,7 @@ var ImageShelfManager = class {
         includeCredentials: isSameOriginUrl(imageUrl, pageUrl)
       });
       const filename = suggestedFilename || derivePngFilename(imageUrl, pageUrl);
-      await this.showShelfOnTab(tabId, res, filename, false);
+      await this.activateGlobalShelf(tabId, res, filename, false);
     } finally {
       this.releaseTabSlot(tabId);
     }
@@ -741,7 +789,7 @@ var ImageShelfManager = class {
         base64Data
       });
       const filename = suggestedFilename || `image_${Date.now().toString(36)}.png`;
-      await this.showShelfOnTab(tabId, res, filename, writeToClipboard);
+      await this.activateGlobalShelf(tabId, res, filename, writeToClipboard);
     } finally {
       if (!writeToClipboard) {
         this.releaseTabSlot(tabId);
@@ -770,19 +818,18 @@ var ImageShelfManager = class {
         return false;
       }
       const filename = suggestedFilename || `copied_${Date.now().toString(36)}.png`;
-      await this.showShelfOnTab(tabId, res, filename, false);
+      await this.activateGlobalShelf(tabId, res, filename, false);
       return true;
     } finally {
       this.releaseTabSlot(tabId);
     }
   }
   /**
-   * Downloads the shelf's pre-converted PNG cleanly via a tab-bound shelfToken.
+   * Downloads the active global PNG shelf cleanly from any tab presenting the valid shelfToken.
    */
-  async downloadShelfPng(tabId, shelfToken) {
-    this.pruneExpiredShelves();
-    const record = this.activeShelves.get(shelfToken);
-    if (!record || record.tabId !== tabId || record.expiresAt <= Date.now()) {
+  async downloadShelfPng(shelfToken) {
+    const shelf = await this.ensureHydrated();
+    if (!shelf || shelf.shelfToken !== shelfToken) {
       return false;
     }
     const releaseLease = acquireOffscreenLease();
@@ -792,7 +839,7 @@ var ImageShelfManager = class {
       const resp = await chrome.runtime.sendMessage({
         type: "OFFSCREEN_CREATE_PNG_BLOB_URL",
         requestId,
-        pngBase64: record.pngBase64
+        pngBase64: shelf.pngBase64
       });
       if (!resp?.ok || !resp.url) {
         releaseLease();
@@ -805,7 +852,7 @@ var ImageShelfManager = class {
       }
       const downloadId = await chrome.downloads.download({
         url: resp.url,
-        filename: sanitizePngFilename(record.filename),
+        filename: sanitizePngFilename(shelf.filename),
         saveAs: false
       });
       const blobUrl = resp.url;
@@ -1247,6 +1294,20 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     await registry.handleMenuClick(info, tab, settings);
   })();
 });
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void (async () => {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      await imageShelfManager.syncShelfToTab(tabId, tab.url);
+    } catch {
+    }
+  })();
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "complete" && tab.active) {
+    void imageShelfManager.syncShelfToTab(tabId, tab.url);
+  }
+});
 chrome.runtime.onMessage.addListener(
   (rawMessage, sender, sendResponse) => {
     if (!rawMessage || typeof rawMessage !== "object") return false;
@@ -1312,19 +1373,25 @@ chrome.runtime.onMessage.addListener(
         void imageShelfManager.checkClipboardForCopiedImage(tabId, rawMessage.suggestedFilename).then((found) => sendResponse({ found }));
         return true;
       }
+      case "GET_ACTIVE_IMAGE_SHELF": {
+        if (sender.tab?.id === void 0 || (sender.frameId ?? 0) !== 0) {
+          sendResponse({ payload: null });
+          return false;
+        }
+        void imageShelfManager.getActiveShelf().then((payload) => sendResponse({ payload }));
+        return true;
+      }
       case "DOWNLOAD_SHELF_PNG": {
-        const tabId = sender.tab?.id;
-        if (tabId === void 0) {
+        if (sender.tab?.id === void 0) {
           sendResponse({ ok: false });
           return false;
         }
-        void imageShelfManager.downloadShelfPng(tabId, rawMessage.shelfToken).then((ok) => sendResponse({ ok }));
+        void imageShelfManager.downloadShelfPng(rawMessage.shelfToken).then((ok) => sendResponse({ ok }));
         return true;
       }
       case "DISMISS_IMAGE_SHELF": {
-        const tabId = sender.tab?.id;
-        if (tabId !== void 0) {
-          imageShelfManager.dismissShelf(tabId, rawMessage.shelfToken);
+        if (sender.tab?.id !== void 0) {
+          void imageShelfManager.dismissShelf(rawMessage.shelfToken);
         }
         return false;
       }

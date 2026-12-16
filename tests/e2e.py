@@ -457,6 +457,34 @@ def run_e2e():
             assert page_font_loaded, "exToolsQuicksand FontFace failed to load on webpage!"
             print(f"[E2E] Top-right draggable PNG dock & local Quicksand FontFace verified: {dock_state}")
 
+            # 6) Open a second tab and verify the PNG dock persists across tabs!
+            page2 = context.new_page()
+            page2.goto(f"http://127.0.0.1:{port}/index.html")
+            page2.wait_for_selector("#extools-image-dock-host", timeout=10000)
+            print("[E2E] Cross-tab PNG dock persistence verified on Tab 2!")
+
+            # Swipe the dock right on its top header bar (top: 18px, right: 18px, width: 224px)
+            vp = page2.viewport_size
+            assert vp is not None
+            start_x = vp["width"] - 18 - 140
+            start_y = 18 + 16
+            page2.mouse.move(start_x, start_y)
+            page2.mouse.down()
+            page2.mouse.move(start_x + 120, start_y, steps=8)
+            page2.mouse.up()
+
+            # Verify dock disappears on Tab 2 AND is dismissed globally on Tab 1!
+            page2.wait_for_function(
+                "() => document.getElementById('extools-image-dock-host') === null",
+                timeout=5000,
+            )
+            page.wait_for_function(
+                "() => document.getElementById('extools-image-dock-host') === null",
+                timeout=5000,
+            )
+            print("[E2E] Swipe-away gesture dismissed PNG dock globally across both tabs!")
+            page2.close()
+
             context.close()
             print("[E2E] ALL CHECKS PASSED!")
     finally:
