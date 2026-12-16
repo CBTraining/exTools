@@ -5,7 +5,7 @@
   var MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024;
   var MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024;
   var MODAL_TOKEN_TTL_MS = 10 * 60 * 1e3;
-  var SHELF_TOKEN_TTL_MS = 5 * 60 * 1e3;
+  var SHELF_TOKEN_TTL_MS = 60 * 1e3;
   function isBackgroundSender(sender, runtimeId, extensionOriginPrefix) {
     if (sender.id !== runtimeId || sender.tab !== void 0) return false;
     return sender.url === void 0 || sender.url.startsWith(extensionOriginPrefix);
@@ -1265,21 +1265,26 @@
     return new Blob([bytes], { type: "image/png" });
   }
   var ImageDockManager = class {
-    constructor(onDownloadPng) {
+    constructor(onDownloadPng, onDismissShelf) {
       this.onDownloadPng = onDownloadPng;
+      this.onDismissShelf = onDismissShelf;
+      this.onPageHideBound = () => this.disposeCurrent();
     }
     host = null;
     activeBlobUrl = null;
+    activeShelfToken = null;
     hideTimer = null;
     remainingMs = AUTO_HIDE_MS;
     timerStartedAt = 0;
     paused = false;
+    onPageHideBound;
     show(payload, writeToClipboard) {
       this.disposeCurrent();
       const pngBlob = base64ToPngBlob(payload.pngBase64);
       const pngFile = new File([pngBlob], payload.filename, { type: "image/png" });
       const blobUrl = URL.createObjectURL(pngBlob);
       this.activeBlobUrl = blobUrl;
+      this.activeShelfToken = payload.shelfToken;
       if (writeToClipboard) {
         void this.tryCopyBlobToClipboard(pngBlob);
       }
@@ -1316,6 +1321,7 @@
       img.className = "thumb-img";
       img.src = blobUrl;
       img.alt = payload.filename;
+      img.decoding = "async";
       img.draggable = true;
       stage.appendChild(img);
       const dragHint = document.createElement("div");
@@ -1329,6 +1335,7 @@
         if (!dt) return;
         dt.effectAllowed = "copy";
         try {
+          dt.items.clear();
           dt.items.add(pngFile);
         } catch {
         }
@@ -1348,8 +1355,6 @@
       };
       stage.addEventListener("dragstart", onDragStart);
       stage.addEventListener("dragend", onDragEnd);
-      img.addEventListener("dragstart", onDragStart);
-      img.addEventListener("dragend", onDragEnd);
       card.appendChild(stage);
       const metaRow = document.createElement("div");
       metaRow.className = "meta-row";
@@ -1401,6 +1406,7 @@
       shadow.appendChild(card);
       (document.documentElement || document.body).appendChild(host);
       this.host = host;
+      window.addEventListener("pagehide", this.onPageHideBound, { once: true });
       this.remainingMs = AUTO_HIDE_MS;
       this.paused = false;
       this.startCountdown(card);
@@ -1452,9 +1458,15 @@
       }, 200);
     }
     disposeCurrent() {
+      window.removeEventListener("pagehide", this.onPageHideBound);
       if (this.hideTimer !== null) {
         window.clearTimeout(this.hideTimer);
         this.hideTimer = null;
+      }
+      if (this.activeShelfToken) {
+        const token = this.activeShelfToken;
+        this.activeShelfToken = null;
+        this.onDismissShelf(token);
       }
       if (this.activeBlobUrl) {
         URL.revokeObjectURL(this.activeBlobUrl);
@@ -2172,8 +2184,12 @@
   // src/content/index.ts
   var lastRightClickedVideo = null;
   var lastHintSent = null;
+  var MAX_NATIVE_COPY_ATTEMPTS = 3;
+  var NATIVE_COPY_COOLDOWN_MS = 600;
+  var NATIVE_COPY_WINDOW_MS = 1e4;
   var pendingNativeImageCopy = null;
   var nativeCopyFallbackTimer = null;
+  var nativeCopyListenersAttached = false;
   function sendToBackground(msg) {
     chrome.runtime.sendMessage(msg).catch(() => {
     });
@@ -2182,9 +2198,14 @@
     sendToBackground({ type: "CANCEL_JOB", jobId });
   });
   var customModal = new CustomGifModal();
-  var imageDock = new ImageDockManager((shelfToken) => {
-    sendToBackground({ type: "DOWNLOAD_SHELF_PNG", shelfToken });
-  });
+  var imageDock = new ImageDockManager(
+    (shelfToken) => {
+      sendToBackground({ type: "DOWNLOAD_SHELF_PNG", shelfToken });
+    },
+    (shelfToken) => {
+      sendToBackground({ type: "DISMISS_IMAGE_SHELF", shelfToken });
+    }
+  );
   function findImageAtPoint(clientX, clientY, directTarget) {
     if (directTarget instanceof HTMLImageElement) return directTarget;
     if (directTarget instanceof Element) {
@@ -2212,17 +2233,42 @@
       });
     }
   }
+  function disarmNativeImageCopyCheck() {
+    pendingNativeImageCopy = null;
+    if (nativeCopyFallbackTimer !== null) {
+      window.clearTimeout(nativeCopyFallbackTimer);
+      nativeCopyFallbackTimer = null;
+    }
+    if (nativeCopyListenersAttached) {
+      document.removeEventListener("pointermove", onArmedPointerMove, true);
+      window.removeEventListener("focus", onArmedFocus);
+      nativeCopyListenersAttached = false;
+    }
+  }
+  function onArmedPointerMove(event) {
+    if (!event.isTrusted) return;
+    triggerNativeImageCopyCheck();
+  }
+  function onArmedFocus() {
+    triggerNativeImageCopyCheck();
+  }
   function armNativeImageCopyCheck(img) {
+    disarmNativeImageCopyCheck();
     const imgUrl = img.currentSrc || img.src || void 0;
     const suggestedFilename = derivePngFilename(imgUrl, window.location.href);
     pendingNativeImageCopy = {
       suggestedFilename,
-      expiresAt: Date.now() + 12e3,
-      checking: false
+      expiresAt: Date.now() + NATIVE_COPY_WINDOW_MS,
+      checking: false,
+      attempts: 0,
+      lastCheckAt: 0
     };
-    if (nativeCopyFallbackTimer !== null) {
-      window.clearTimeout(nativeCopyFallbackTimer);
-    }
+    document.addEventListener("pointermove", onArmedPointerMove, {
+      passive: true,
+      capture: true
+    });
+    window.addEventListener("focus", onArmedFocus);
+    nativeCopyListenersAttached = true;
     nativeCopyFallbackTimer = window.setTimeout(() => {
       triggerNativeImageCopyCheck();
     }, 900);
@@ -2230,18 +2276,24 @@
   function triggerNativeImageCopyCheck() {
     const pending = pendingNativeImageCopy;
     if (!pending || pending.checking) return;
-    if (Date.now() > pending.expiresAt) {
-      pendingNativeImageCopy = null;
+    const now = Date.now();
+    if (now > pending.expiresAt || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
+      disarmNativeImageCopyCheck();
+      return;
+    }
+    if (now - pending.lastCheckAt < NATIVE_COPY_COOLDOWN_MS) {
       return;
     }
     pending.checking = true;
+    pending.attempts++;
+    pending.lastCheckAt = now;
     chrome.runtime.sendMessage({
       type: "CHECK_CLIPBOARD_FOR_COPIED_IMAGE",
       suggestedFilename: pending.suggestedFilename
     }).then((res) => {
       const found = Boolean(res?.found);
-      if (found) {
-        pendingNativeImageCopy = null;
+      if (found || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
+        disarmNativeImageCopyCheck();
       } else if (pendingNativeImageCopy === pending) {
         pending.checking = false;
       }
@@ -2254,6 +2306,7 @@
   document.addEventListener(
     "mousedown",
     (event) => {
+      if (!event.isTrusted) return;
       if (event.button === 2) {
         trackPointerMedia(event);
       } else if (pendingNativeImageCopy) {
@@ -2265,30 +2318,17 @@
   document.addEventListener(
     "contextmenu",
     (event) => {
+      if (!event.isTrusted) return;
       trackPointerMedia(event);
       const img = findImageAtPoint(event.clientX, event.clientY, event.target);
       if (img) {
         armNativeImageCopyCheck(img);
       } else {
-        pendingNativeImageCopy = null;
+        disarmNativeImageCopyCheck();
       }
     },
     true
   );
-  document.addEventListener(
-    "pointermove",
-    () => {
-      if (pendingNativeImageCopy && !pendingNativeImageCopy.checking) {
-        triggerNativeImageCopyCheck();
-      }
-    },
-    { passive: true, capture: true }
-  );
-  window.addEventListener("focus", () => {
-    if (pendingNativeImageCopy && !pendingNativeImageCopy.checking) {
-      triggerNativeImageCopyCheck();
-    }
-  });
   function blobToBase642(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -2323,6 +2363,7 @@
   document.addEventListener(
     "copy",
     (event) => {
+      if (!event.isTrusted) return;
       const items = event.clipboardData?.items;
       if (items) {
         for (let i = 0; i < items.length; i++) {
@@ -2403,7 +2444,7 @@
           return false;
         }
         case "SHOW_IMAGE_SHELF": {
-          pendingNativeImageCopy = null;
+          disarmNativeImageCopyCheck();
           imageDock.show(rawMessage.payload, rawMessage.writeToClipboard);
           sendResponse({ ok: true });
           return false;

@@ -333,12 +333,19 @@ function base64ToPngBlob(base64: string): Blob {
 export class ImageDockManager {
   private host: HTMLDivElement | null = null;
   private activeBlobUrl: string | null = null;
+  private activeShelfToken: string | null = null;
   private hideTimer: number | null = null;
   private remainingMs = AUTO_HIDE_MS;
   private timerStartedAt = 0;
   private paused = false;
+  private readonly onPageHideBound: () => void;
 
-  constructor(private readonly onDownloadPng: (shelfToken: string) => void) {}
+  constructor(
+    private readonly onDownloadPng: (shelfToken: string) => void,
+    private readonly onDismissShelf: (shelfToken: string) => void
+  ) {
+    this.onPageHideBound = () => this.disposeCurrent();
+  }
 
   show(payload: ImageShelfPayload, writeToClipboard: boolean): void {
     this.disposeCurrent();
@@ -347,6 +354,7 @@ export class ImageDockManager {
     const pngFile = new File([pngBlob], payload.filename, { type: 'image/png' });
     const blobUrl = URL.createObjectURL(pngBlob);
     this.activeBlobUrl = blobUrl;
+    this.activeShelfToken = payload.shelfToken;
 
     if (writeToClipboard) {
       void this.tryCopyBlobToClipboard(pngBlob);
@@ -395,6 +403,7 @@ export class ImageDockManager {
     img.className = 'thumb-img';
     img.src = blobUrl;
     img.alt = payload.filename;
+    img.decoding = 'async';
     img.draggable = true;
     stage.appendChild(img);
 
@@ -403,6 +412,8 @@ export class ImageDockManager {
     dragHint.textContent = 'Drag out as png';
     stage.appendChild(dragHint);
 
+    // Single listener on `stage` catches drags on both `img` (bubbling) and `stage`
+    // without adding duplicate File entries to dataTransfer.items
     const onDragStart = (event: DragEvent) => {
       card.classList.add('dragging');
       this.pauseCountdown();
@@ -411,14 +422,13 @@ export class ImageDockManager {
       if (!dt) return;
       dt.effectAllowed = 'copy';
 
-      // 1) Attach real File object for web dropzones (Discord, Slack, Gmail, Figma, file inputs)
       try {
+        dt.items.clear();
         dt.items.add(pngFile);
       } catch {
         // Fallback below still handles native & URI drops
       }
 
-      // 2) Chromium DownloadURL enables dragging directly onto Desktop / Finder / Explorer / native apps
       try {
         dt.setData('DownloadURL', `image/png:${payload.filename}:${blobUrl}`);
       } catch {
@@ -440,8 +450,6 @@ export class ImageDockManager {
 
     stage.addEventListener('dragstart', onDragStart);
     stage.addEventListener('dragend', onDragEnd);
-    img.addEventListener('dragstart', onDragStart);
-    img.addEventListener('dragend', onDragEnd);
 
     card.appendChild(stage);
 
@@ -509,6 +517,8 @@ export class ImageDockManager {
     (document.documentElement || document.body).appendChild(host);
     this.host = host;
 
+    window.addEventListener('pagehide', this.onPageHideBound, { once: true });
+
     this.remainingMs = AUTO_HIDE_MS;
     this.paused = false;
     this.startCountdown(card);
@@ -571,9 +581,15 @@ export class ImageDockManager {
   }
 
   private disposeCurrent(): void {
+    window.removeEventListener('pagehide', this.onPageHideBound);
     if (this.hideTimer !== null) {
       window.clearTimeout(this.hideTimer);
       this.hideTimer = null;
+    }
+    if (this.activeShelfToken) {
+      const token = this.activeShelfToken;
+      this.activeShelfToken = null;
+      this.onDismissShelf(token);
     }
     if (this.activeBlobUrl) {
       URL.revokeObjectURL(this.activeBlobUrl);

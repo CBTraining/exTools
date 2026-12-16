@@ -23,7 +23,7 @@ import type {
   JobProgressUpdate,
   VideoTargetMetadata,
 } from '../shared/types.js';
-import { ensureOffscreenDocument } from './offscreen-manager.js';
+import { acquireOffscreenLease, ensureOffscreenDocument } from './offscreen-manager.js';
 
 interface ActiveJob {
   jobId: string;
@@ -34,6 +34,7 @@ interface ActiveJob {
   pageUrl: string;
   triedInPageFallback: boolean;
   cancelled: boolean;
+  releaseLease: () => void;
 }
 
 interface PendingModalSession {
@@ -266,6 +267,7 @@ export class GifJobManager {
       pageUrl,
       triedInPageFallback: false,
       cancelled: false,
+      releaseLease: acquireOffscreenLease(),
     };
     this.jobs.set(jobId, job);
 
@@ -353,6 +355,7 @@ export class GifJobManager {
 
     this.notifyTabProgress(job.tabId, job.frameId, update);
     if (update.phase === 'cancelled') {
+      job.releaseLease();
       this.jobs.delete(job.jobId);
     }
   }
@@ -376,18 +379,17 @@ export class GifJobManager {
           url: payload.downloadUrl,
         }).catch(() => {});
       }
+      job?.releaseLease();
       this.jobs.delete(payload.jobId);
       return;
     }
 
-    // Security check: only ever download blob URLs minted by our own extension origin
     const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
     if (!isExtensionOwnedBlobUrl(payload.downloadUrl, extensionOrigin)) {
       this.failJob(job.jobId, 'Blocked invalid download URL.');
       return;
     }
 
-    // Always use the background-sanitized `.gif` filename from the active job
     const safeFilename = sanitizeGifFilename(job.options.filename);
 
     this.notifyTabProgress(job.tabId, job.frameId, {
@@ -398,6 +400,7 @@ export class GifJobManager {
       detail: `${formatBytes(payload.bytes)} · ${payload.width}×${payload.height}`,
     });
 
+    let leaseHandedToDownload = false;
     try {
       const downloadId = await chrome.downloads.download({
         url: payload.downloadUrl,
@@ -405,11 +408,17 @@ export class GifJobManager {
         saveAs: false,
       });
 
+      leaseHandedToDownload = true;
+      let cleaned = false;
       const revokeLater = () => {
+        if (cleaned) return;
+        cleaned = true;
         void this.sendToOffscreen({
           type: 'OFFSCREEN_REVOKE_URL',
           url: payload.downloadUrl,
-        }).catch(() => {});
+        })
+          .catch(() => {})
+          .finally(() => job.releaseLease());
       };
 
       const onChanged = (delta: chrome.downloads.DownloadDelta) => {
@@ -456,6 +465,9 @@ export class GifJobManager {
         err instanceof Error ? err.message : 'Download failed'
       );
     } finally {
+      if (!leaseHandedToDownload) {
+        job.releaseLease();
+      }
       this.jobs.delete(job.jobId);
     }
   }
@@ -482,6 +494,7 @@ export class GifJobManager {
       label: 'Gif conversion failed',
       error,
     });
+    job.releaseLease();
     this.jobs.delete(jobId);
   }
 
@@ -512,6 +525,7 @@ export class GifJobManager {
       percent: 0,
       label: 'Conversion cancelled',
     });
+    job.releaseLease();
     this.jobs.delete(jobId);
     return true;
   }

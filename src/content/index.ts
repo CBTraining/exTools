@@ -14,13 +14,23 @@ import {
 let lastRightClickedVideo: HTMLVideoElement | null = null;
 let lastHintSent: boolean | null = null;
 
-// Tracks right-clicking an <img> so we can detect Chrome's native "Copy image" cleanly
-let pendingNativeImageCopy: {
+// Dynamic armed-only state for detecting Chrome's native right-click "Copy image"
+// Zero idle pointermove/focus listeners during normal browsing!
+interface PendingNativeCopy {
   suggestedFilename: string;
   expiresAt: number;
   checking: boolean;
-} | null = null;
+  attempts: number;
+  lastCheckAt: number;
+}
+
+const MAX_NATIVE_COPY_ATTEMPTS = 3;
+const NATIVE_COPY_COOLDOWN_MS = 600;
+const NATIVE_COPY_WINDOW_MS = 10_000;
+
+let pendingNativeImageCopy: PendingNativeCopy | null = null;
 let nativeCopyFallbackTimer: number | null = null;
+let nativeCopyListenersAttached = false;
 
 function sendToBackground(msg: BackgroundMessage): void {
   chrome.runtime.sendMessage(msg).catch(() => {
@@ -34,9 +44,14 @@ const toastManager = new ToastManager((jobId) => {
 
 const customModal = new CustomGifModal();
 
-const imageDock = new ImageDockManager((shelfToken) => {
-  sendToBackground({ type: 'DOWNLOAD_SHELF_PNG', shelfToken });
-});
+const imageDock = new ImageDockManager(
+  (shelfToken) => {
+    sendToBackground({ type: 'DOWNLOAD_SHELF_PNG', shelfToken });
+  },
+  (shelfToken) => {
+    sendToBackground({ type: 'DISMISS_IMAGE_SHELF', shelfToken });
+  }
+);
 
 function findImageAtPoint(
   clientX: number,
@@ -72,19 +87,48 @@ function trackPointerMedia(event: MouseEvent): void {
   }
 }
 
+function disarmNativeImageCopyCheck(): void {
+  pendingNativeImageCopy = null;
+  if (nativeCopyFallbackTimer !== null) {
+    window.clearTimeout(nativeCopyFallbackTimer);
+    nativeCopyFallbackTimer = null;
+  }
+  if (nativeCopyListenersAttached) {
+    document.removeEventListener('pointermove', onArmedPointerMove, true);
+    window.removeEventListener('focus', onArmedFocus);
+    nativeCopyListenersAttached = false;
+  }
+}
+
+function onArmedPointerMove(event: PointerEvent): void {
+  if (!event.isTrusted) return;
+  triggerNativeImageCopyCheck();
+}
+
+function onArmedFocus(): void {
+  triggerNativeImageCopyCheck();
+}
+
 function armNativeImageCopyCheck(img: HTMLImageElement): void {
+  disarmNativeImageCopyCheck();
+
   const imgUrl = img.currentSrc || img.src || undefined;
   const suggestedFilename = derivePngFilename(imgUrl, window.location.href);
   pendingNativeImageCopy = {
     suggestedFilename,
-    expiresAt: Date.now() + 12000,
+    expiresAt: Date.now() + NATIVE_COPY_WINDOW_MS,
     checking: false,
+    attempts: 0,
+    lastCheckAt: 0,
   };
 
-  if (nativeCopyFallbackTimer !== null) {
-    window.clearTimeout(nativeCopyFallbackTimer);
-  }
-  // Gentle post-menu check in case user uses keyboard arrow + Enter on native "Copy image"
+  document.addEventListener('pointermove', onArmedPointerMove, {
+    passive: true,
+    capture: true,
+  });
+  window.addEventListener('focus', onArmedFocus);
+  nativeCopyListenersAttached = true;
+
   nativeCopyFallbackTimer = window.setTimeout(() => {
     triggerNativeImageCopyCheck();
   }, 900);
@@ -93,12 +137,20 @@ function armNativeImageCopyCheck(img: HTMLImageElement): void {
 function triggerNativeImageCopyCheck(): void {
   const pending = pendingNativeImageCopy;
   if (!pending || pending.checking) return;
-  if (Date.now() > pending.expiresAt) {
-    pendingNativeImageCopy = null;
+
+  const now = Date.now();
+  if (now > pending.expiresAt || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
+    disarmNativeImageCopyCheck();
+    return;
+  }
+  if (now - pending.lastCheckAt < NATIVE_COPY_COOLDOWN_MS) {
     return;
   }
 
   pending.checking = true;
+  pending.attempts++;
+  pending.lastCheckAt = now;
+
   chrome.runtime
     .sendMessage({
       type: 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE',
@@ -106,8 +158,8 @@ function triggerNativeImageCopyCheck(): void {
     } satisfies BackgroundMessage)
     .then((res: unknown) => {
       const found = Boolean((res as { found?: boolean } | null)?.found);
-      if (found) {
-        pendingNativeImageCopy = null;
+      if (found || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
+        disarmNativeImageCopyCheck();
       } else if (pendingNativeImageCopy === pending) {
         pending.checking = false;
       }
@@ -119,10 +171,11 @@ function triggerNativeImageCopyCheck(): void {
     });
 }
 
-// Capture right-click early on mousedown (before native menu renders) and on contextmenu
+// Only react to genuine user-initiated (isTrusted) events to block synthetic webpage spoofing
 document.addEventListener(
   'mousedown',
   (event) => {
+    if (!event.isTrusted) return;
     if (event.button === 2) {
       trackPointerMedia(event);
     } else if (pendingNativeImageCopy) {
@@ -135,35 +188,18 @@ document.addEventListener(
 document.addEventListener(
   'contextmenu',
   (event) => {
+    if (!event.isTrusted) return;
     trackPointerMedia(event);
     const img = findImageAtPoint(event.clientX, event.clientY, event.target);
     if (img) {
       armNativeImageCopyCheck(img);
     } else {
-      pendingNativeImageCopy = null;
+      disarmNativeImageCopyCheck();
     }
   },
   true
 );
 
-// After user closes Chrome's native context menu by clicking "Copy image", mouse/focus resumes
-document.addEventListener(
-  'pointermove',
-  () => {
-    if (pendingNativeImageCopy && !pendingNativeImageCopy.checking) {
-      triggerNativeImageCopyCheck();
-    }
-  },
-  { passive: true, capture: true }
-);
-
-window.addEventListener('focus', () => {
-  if (pendingNativeImageCopy && !pendingNativeImageCopy.checking) {
-    triggerNativeImageCopyCheck();
-  }
-});
-
-// Handle Ctrl/Cmd+C copies containing an image
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -203,7 +239,8 @@ function findSelectedImage(): HTMLImageElement | null {
 document.addEventListener(
   'copy',
   (event) => {
-    // 1) Check if clipboardData already carries an image file
+    if (!event.isTrusted) return;
+
     const items = event.clipboardData?.items;
     if (items) {
       for (let i = 0; i < items.length; i++) {
@@ -227,7 +264,6 @@ document.addEventListener(
       }
     }
 
-    // 2) Check if an <img> is currently selected or focused
     const img =
       (document.activeElement instanceof HTMLImageElement
         ? document.activeElement
@@ -303,7 +339,7 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'SHOW_IMAGE_SHELF': {
-        pendingNativeImageCopy = null;
+        disarmNativeImageCopyCheck();
         imageDock.show(rawMessage.payload, rawMessage.writeToClipboard);
         sendResponse({ ok: true });
         return false;

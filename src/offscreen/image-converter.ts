@@ -5,6 +5,8 @@ import {
 } from '../shared/security.js';
 import { formatBytes } from '../shared/storage.js';
 
+export const MAX_IMAGE_DIMENSION = 4096;
+
 export interface ConvertedPngResult {
   pngBase64: string;
   width: number;
@@ -13,8 +15,58 @@ export interface ConvertedPngResult {
   fingerprint: string;
 }
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * Parses width & height directly from a PNG binary's 24-byte IHDR header.
+ * Returns null if the bytes are not a valid PNG with an IHDR chunk.
+ */
+export function parsePngDimensions(
+  bytes: Uint8Array
+): { width: number; height: number } | null {
+  if (bytes.byteLength < 24) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  // Chunk type bytes 12..15 must be "IHDR"
+  if (
+    bytes[12] !== 0x49 ||
+    bytes[13] !== 0x48 ||
+    bytes[14] !== 0x44 ||
+    bytes[15] !== 0x52
+  ) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width < 1 || height < 1) return null;
+  return { width, height };
+}
+
+/**
+ * Clamps source dimensions proportionally so decoded canvases never exceed MAX_IMAGE_DIMENSION
+ * (defends against decompression-bomb images while preserving aspect ratio).
+ */
+export function clampImageDimensions(
+  width: number,
+  height: number,
+  maxDim = MAX_IMAGE_DIMENSION
+): { width: number; height: number; scaled: boolean } {
+  const safeW = Math.max(1, Math.round(width));
+  const safeH = Math.max(1, Math.round(height));
+  if (safeW <= maxDim && safeH <= maxDim) {
+    return { width: safeW, height: safeH, scaled: false };
+  }
+  const scale = maxDim / Math.max(safeW, safeH);
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+    scaled: true,
+  };
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
-  // Chunked conversion avoids call-stack limits on multi-megabyte images
   const chunkSize = 0x8000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -25,8 +77,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(parts.join(''));
 }
 
-function computeFastFingerprint(bytes: Uint8Array): string {
-  // Fast sampled FNV-1a 64-bit-ish pair over length + head/mid/tail bytes
+export function computeFastFingerprint(bytes: Uint8Array): string {
   let h1 = 0x811c9dc5 ^ bytes.length;
   let h2 = 0x01000193 ^ bytes.length;
   const step = Math.max(1, Math.floor(bytes.length / 2048));
@@ -41,25 +92,25 @@ function computeFastFingerprint(bytes: Uint8Array): string {
 async function decodeToCanvas(
   blob: Blob
 ): Promise<{ canvas: HTMLCanvasElement; width: number; height: number }> {
-  // Fast path: createImageBitmap handles WebP, AVIF, JPEG, PNG, GIF, BMP on GPU/native decoders
   if (typeof createImageBitmap === 'function' && blob.type !== 'image/svg+xml') {
     try {
       const bitmap = await createImageBitmap(blob);
       try {
-        const width = Math.max(1, bitmap.width);
-        const height = Math.max(1, bitmap.height);
+        const { width, height } = clampImageDimensions(bitmap.width, bitmap.height);
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('2d canvas unavailable');
-        ctx.drawImage(bitmap, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bitmap, 0, 0, width, height);
         return { canvas, width, height };
       } finally {
         bitmap.close();
       }
     } catch {
-      // Fall back to HTMLImageElement (needed for SVGs or exotic image variants)
+      // Fall back to HTMLImageElement for SVGs or exotic image variants
     }
   }
 
@@ -72,13 +123,16 @@ async function decodeToCanvas(
       img.onerror = () => reject(new Error('Could not decode image data'));
       img.src = objectUrl;
     });
-    const width = Math.max(1, img.naturalWidth || img.width || 512);
-    const height = Math.max(1, img.naturalHeight || img.height || 512);
+    const rawW = img.naturalWidth || img.width || 512;
+    const rawH = img.naturalHeight || img.height || 512;
+    const { width, height } = clampImageDimensions(rawW, rawH);
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2d canvas unavailable');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, width, height);
     return { canvas, width, height };
   } finally {
@@ -89,6 +143,7 @@ async function decodeToCanvas(
 /**
  * Converts any browser-supported image Blob (WebP, AVIF, JPEG, GIF, SVG, PNG)
  * into a lossless PNG base64 payload with dimensions and a deduplication fingerprint.
+ * Uses a zero-reencode fast path when the input is already a valid safe-sized PNG.
  */
 export async function convertImageBlobToPng(blob: Blob): Promise<ConvertedPngResult> {
   if (blob.size === 0) {
@@ -98,6 +153,21 @@ export async function convertImageBlobToPng(blob: Blob): Promise<ConvertedPngRes
     throw new Error(
       `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
     );
+  }
+
+  // Zero-reencode fast path for inputs that are already valid PNGs within safe dimensions
+  if (blob.type === 'image/png' || blob.type === '') {
+    const rawBytes = new Uint8Array(await blob.arrayBuffer());
+    const dims = parsePngDimensions(rawBytes);
+    if (dims && dims.width <= MAX_IMAGE_DIMENSION && dims.height <= MAX_IMAGE_DIMENSION) {
+      return {
+        pngBase64: bytesToBase64(rawBytes),
+        width: dims.width,
+        height: dims.height,
+        bytes: rawBytes.byteLength,
+        fingerprint: computeFastFingerprint(rawBytes),
+      };
+    }
   }
 
   const { canvas, width, height } = await decodeToCanvas(blob);

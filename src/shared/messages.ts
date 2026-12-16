@@ -42,6 +42,10 @@ export type BackgroundMessage =
       shelfToken: string;
     }
   | {
+      type: 'DISMISS_IMAGE_SHELF';
+      shelfToken: string;
+    }
+  | {
       type: 'GET_POPUP_STATE';
     }
   | {

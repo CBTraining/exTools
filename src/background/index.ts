@@ -148,6 +148,14 @@ chrome.runtime.onMessage.addListener(
         return true;
       }
 
+      case 'DISMISS_IMAGE_SHELF': {
+        const tabId = sender.tab?.id;
+        if (tabId !== undefined) {
+          imageShelfManager.dismissShelf(tabId, rawMessage.shelfToken);
+        }
+        return false;
+      }
+
       case 'GET_POPUP_STATE': {
         if (!isPopupSender(sender, runtimeId, popupPrefix)) {
           return false;

@@ -841,7 +841,7 @@ var MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024;
 var MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024;
 var MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024;
 var MODAL_TOKEN_TTL_MS = 10 * 60 * 1e3;
-var SHELF_TOKEN_TTL_MS = 5 * 60 * 1e3;
+var SHELF_TOKEN_TTL_MS = 60 * 1e3;
 function isBackgroundSender(sender, runtimeId, extensionOriginPrefix) {
   if (sender.id !== runtimeId || sender.tab !== void 0) return false;
   return sender.url === void 0 || sender.url.startsWith(extensionOriginPrefix);
@@ -941,6 +941,35 @@ var JobCancelledError = class extends Error {
 };
 
 // src/offscreen/image-converter.ts
+var MAX_IMAGE_DIMENSION = 4096;
+var PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+function parsePngDimensions(bytes) {
+  if (bytes.byteLength < 24) return null;
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return null;
+  }
+  if (bytes[12] !== 73 || bytes[13] !== 72 || bytes[14] !== 68 || bytes[15] !== 82) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width < 1 || height < 1) return null;
+  return { width, height };
+}
+function clampImageDimensions(width, height, maxDim = MAX_IMAGE_DIMENSION) {
+  const safeW = Math.max(1, Math.round(width));
+  const safeH = Math.max(1, Math.round(height));
+  if (safeW <= maxDim && safeH <= maxDim) {
+    return { width: safeW, height: safeH, scaled: false };
+  }
+  const scale = maxDim / Math.max(safeW, safeH);
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+    scaled: true
+  };
+}
 function bytesToBase64(bytes) {
   const chunkSize = 32768;
   const parts = [];
@@ -967,14 +996,15 @@ async function decodeToCanvas(blob) {
     try {
       const bitmap = await createImageBitmap(blob);
       try {
-        const width = Math.max(1, bitmap.width);
-        const height = Math.max(1, bitmap.height);
+        const { width, height } = clampImageDimensions(bitmap.width, bitmap.height);
         const canvas = document.createElement("canvas");
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext("2d");
         if (!ctx) throw new Error("2d canvas unavailable");
-        ctx.drawImage(bitmap, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bitmap, 0, 0, width, height);
         return { canvas, width, height };
       } finally {
         bitmap.close();
@@ -991,13 +1021,16 @@ async function decodeToCanvas(blob) {
       img.onerror = () => reject(new Error("Could not decode image data"));
       img.src = objectUrl;
     });
-    const width = Math.max(1, img.naturalWidth || img.width || 512);
-    const height = Math.max(1, img.naturalHeight || img.height || 512);
+    const rawW = img.naturalWidth || img.width || 512;
+    const rawH = img.naturalHeight || img.height || 512;
+    const { width, height } = clampImageDimensions(rawW, rawH);
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("2d canvas unavailable");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, width, height);
     return { canvas, width, height };
   } finally {
@@ -1012,6 +1045,19 @@ async function convertImageBlobToPng(blob) {
     throw new Error(
       `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
     );
+  }
+  if (blob.type === "image/png" || blob.type === "") {
+    const rawBytes = new Uint8Array(await blob.arrayBuffer());
+    const dims = parsePngDimensions(rawBytes);
+    if (dims && dims.width <= MAX_IMAGE_DIMENSION && dims.height <= MAX_IMAGE_DIMENSION) {
+      return {
+        pngBase64: bytesToBase64(rawBytes),
+        width: dims.width,
+        height: dims.height,
+        bytes: rawBytes.byteLength,
+        fingerprint: computeFastFingerprint(rawBytes)
+      };
+    }
   }
   const { canvas, width, height } = await decodeToCanvas(blob);
   const pngBlob = await new Promise((resolve, reject) => {

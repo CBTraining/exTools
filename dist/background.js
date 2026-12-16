@@ -206,7 +206,7 @@ var MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024;
 var MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024;
 var MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024;
 var MODAL_TOKEN_TTL_MS = 10 * 60 * 1e3;
-var SHELF_TOKEN_TTL_MS = 5 * 60 * 1e3;
+var SHELF_TOKEN_TTL_MS = 60 * 1e3;
 function isExtensionOwnSender(sender, runtimeId) {
   return sender.id === runtimeId;
 }
@@ -466,8 +466,43 @@ function derivePngFilename(srcUrl, pageUrl) {
 
 // src/background/offscreen-manager.ts
 var OFFSCREEN_DOCUMENT_PATH = "offscreen/offscreen.html";
+var IDLE_CLOSE_DELAY_MS = 45e3;
 var creatingPromise = null;
+var activeLeases = 0;
+var idleCloseTimer = null;
+function cancelIdleClose() {
+  if (idleCloseTimer !== null) {
+    clearTimeout(idleCloseTimer);
+    idleCloseTimer = null;
+  }
+}
+function scheduleIdleClose() {
+  cancelIdleClose();
+  if (activeLeases > 0) return;
+  idleCloseTimer = setTimeout(() => {
+    idleCloseTimer = null;
+    if (activeLeases > 0) return;
+    if (typeof chrome.offscreen?.closeDocument === "function") {
+      void chrome.offscreen.closeDocument().catch(() => {
+      });
+    }
+  }, IDLE_CLOSE_DELAY_MS);
+}
+function acquireOffscreenLease() {
+  activeLeases++;
+  cancelIdleClose();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeLeases = Math.max(0, activeLeases - 1);
+    if (activeLeases === 0) {
+      scheduleIdleClose();
+    }
+  };
+}
 async function ensureOffscreenDocument() {
+  cancelIdleClose();
   const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
   if (typeof chrome.runtime.getContexts === "function") {
     const existing = await chrome.runtime.getContexts({
@@ -498,6 +533,8 @@ async function ensureOffscreenDocument() {
 }
 
 // src/background/image-shelf-manager.ts
+var MAX_ACTIVE_SHELVES = 8;
+var TAB_COPY_COOLDOWN_MS = 350;
 function generateToken(prefix) {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `${prefix}_${crypto.randomUUID()}`;
@@ -509,6 +546,8 @@ function generateToken(prefix) {
 var ImageShelfManager = class {
   pendingRequests = /* @__PURE__ */ new Map();
   activeShelves = /* @__PURE__ */ new Map();
+  tabInFlight = /* @__PURE__ */ new Set();
+  tabLastTrigger = /* @__PURE__ */ new Map();
   lastClipboardFingerprint = null;
   pruneExpiredShelves() {
     const now = Date.now();
@@ -517,6 +556,31 @@ var ImageShelfManager = class {
         this.activeShelves.delete(token);
       }
     }
+    while (this.activeShelves.size > MAX_ACTIVE_SHELVES) {
+      const oldestKey = this.activeShelves.keys().next().value;
+      if (!oldestKey) break;
+      this.activeShelves.delete(oldestKey);
+    }
+  }
+  evictShelvesForTab(tabId) {
+    for (const [token, rec] of this.activeShelves) {
+      if (rec.tabId === tabId) {
+        this.activeShelves.delete(token);
+      }
+    }
+  }
+  tryAcquireTabSlot(tabId) {
+    const now = Date.now();
+    const last = this.tabLastTrigger.get(tabId) ?? 0;
+    if (this.tabInFlight.has(tabId) || now - last < TAB_COPY_COOLDOWN_MS) {
+      return false;
+    }
+    this.tabInFlight.add(tabId);
+    this.tabLastTrigger.set(tabId, now);
+    return true;
+  }
+  releaseTabSlot(tabId) {
+    this.tabInFlight.delete(tabId);
   }
   async sendToTopFrame(tabId, message) {
     try {
@@ -533,16 +597,27 @@ var ImageShelfManager = class {
     }
   }
   async callOffscreenImage(requestId, message) {
-    await ensureOffscreenDocument();
+    const releaseLease = acquireOffscreenLease();
+    try {
+      await ensureOffscreenDocument();
+    } catch (err) {
+      releaseLease();
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Offscreen init failed"
+      };
+    }
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
+        releaseLease();
         resolve({ ok: false, error: "Image conversion timed out" });
       }, 2e4);
-      this.pendingRequests.set(requestId, { resolve, timer });
+      this.pendingRequests.set(requestId, { resolve, timer, releaseLease });
       chrome.runtime.sendMessage(message).catch((err) => {
         clearTimeout(timer);
         this.pendingRequests.delete(requestId);
+        releaseLease();
         resolve({
           ok: false,
           error: err instanceof Error ? err.message : "Offscreen dispatch failed"
@@ -555,6 +630,7 @@ var ImageShelfManager = class {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pendingRequests.delete(payload.requestId);
+    pending.releaseLease();
     pending.resolve(payload);
   }
   async showShelfOnTab(tabId, res, filename, writeToClipboard) {
@@ -564,6 +640,7 @@ var ImageShelfManager = class {
     if (res.fingerprint) {
       this.lastClipboardFingerprint = res.fingerprint;
     }
+    this.evictShelvesForTab(tabId);
     this.pruneExpiredShelves();
     const safeFilename = sanitizePngFilename(filename);
     const shelfToken = generateToken("shelf");
@@ -587,6 +664,12 @@ var ImageShelfManager = class {
       payload,
       writeToClipboard
     });
+  }
+  dismissShelf(tabId, shelfToken) {
+    const rec = this.activeShelves.get(shelfToken);
+    if (rec && rec.tabId === tabId) {
+      this.activeShelves.delete(shelfToken);
+    }
   }
   /**
    * Triggered by ContextCraft right-click -> "Copy image as png".
@@ -618,61 +701,77 @@ var ImageShelfManager = class {
     await this.showShelfOnTab(tabId, res, filename, true);
   }
   /**
-   * Triggered when user copies an image via Ctrl/Cmd+C (URL resolved from selection/target).
+   * Triggered when user copies an image via trusted Ctrl/Cmd+C.
    */
   async handleCopiedImageUrl(tabId, pageUrl, imageUrl, suggestedFilename) {
     const settings = await getSettings();
     if (!settings.imageShelf.enabled) return;
     if (!isSafeHttpUrl(imageUrl)) return;
-    const requestId = generateToken("img");
-    const res = await this.callOffscreenImage(requestId, {
-      type: "OFFSCREEN_CONVERT_IMAGE_URL",
-      requestId,
-      imageUrl,
-      includeCredentials: isSameOriginUrl(imageUrl, pageUrl)
-    });
-    const filename = suggestedFilename || derivePngFilename(imageUrl, pageUrl);
-    await this.showShelfOnTab(tabId, res, filename, false);
+    if (!this.tryAcquireTabSlot(tabId)) return;
+    try {
+      const requestId = generateToken("img");
+      const res = await this.callOffscreenImage(requestId, {
+        type: "OFFSCREEN_CONVERT_IMAGE_URL",
+        requestId,
+        imageUrl,
+        includeCredentials: isSameOriginUrl(imageUrl, pageUrl)
+      });
+      const filename = suggestedFilename || derivePngFilename(imageUrl, pageUrl);
+      await this.showShelfOnTab(tabId, res, filename, false);
+    } finally {
+      this.releaseTabSlot(tabId);
+    }
   }
   /**
-   * Triggered when content script directly extracts image bytes from a copy event or data: URL.
+   * Triggered when content script extracts image bytes from a trusted copy event or data: URL.
    */
   async handleCopiedImageBase64(tabId, mimeType, base64Data, suggestedFilename, writeToClipboard = false) {
     const settings = await getSettings();
     if (!writeToClipboard && !settings.imageShelf.enabled) return;
-    const requestId = generateToken("img");
-    const res = await this.callOffscreenImage(requestId, {
-      type: "OFFSCREEN_CONVERT_IMAGE_BASE64",
-      requestId,
-      mimeType,
-      base64Data
-    });
-    const filename = suggestedFilename || `image_${Date.now().toString(36)}.png`;
-    await this.showShelfOnTab(tabId, res, filename, writeToClipboard);
+    if (!writeToClipboard && !this.tryAcquireTabSlot(tabId)) return;
+    try {
+      const requestId = generateToken("img");
+      const res = await this.callOffscreenImage(requestId, {
+        type: "OFFSCREEN_CONVERT_IMAGE_BASE64",
+        requestId,
+        mimeType,
+        base64Data
+      });
+      const filename = suggestedFilename || `image_${Date.now().toString(36)}.png`;
+      await this.showShelfOnTab(tabId, res, filename, writeToClipboard);
+    } finally {
+      if (!writeToClipboard) {
+        this.releaseTabSlot(tabId);
+      }
+    }
   }
   /**
-   * Called shortly after a user right-clicks an <img> to detect Chrome's native "Copy image".
-   * Only shows the shelf if a NEW image fingerprint landed in the clipboard.
+   * Called shortly after a trusted right-click on an <img> to detect Chrome's native "Copy image".
    */
   async checkClipboardForCopiedImage(tabId, suggestedFilename) {
     const settings = await getSettings();
     if (!settings.imageShelf.enabled || !settings.imageShelf.autoDetectNativeCopy) {
       return false;
     }
-    const requestId = generateToken("clip");
-    const res = await this.callOffscreenImage(requestId, {
-      type: "OFFSCREEN_READ_CLIPBOARD_IMAGE",
-      requestId
-    });
-    if (!res.ok || !res.fingerprint) {
-      return false;
+    if (!this.tryAcquireTabSlot(tabId)) return false;
+    try {
+      const requestId = generateToken("clip");
+      const res = await this.callOffscreenImage(requestId, {
+        type: "OFFSCREEN_READ_CLIPBOARD_IMAGE",
+        requestId
+      });
+      if (!res.ok || !res.fingerprint) {
+        return false;
+      }
+      if (res.fingerprint === this.lastClipboardFingerprint) {
+        return false;
+      }
+      const filename = suggestedFilename || `copied_${Date.now().toString(36)}.png`;
+      await this.showShelfOnTab(tabId, res, filename, false);
+      return true;
+    } finally {
+      this.releaseTabSlot(tabId);
     }
-    if (res.fingerprint === this.lastClipboardFingerprint) {
-      return false;
-    }
-    const filename = suggestedFilename || `copied_${Date.now().toString(36)}.png`;
-    await this.showShelfOnTab(tabId, res, filename, false);
-    return true;
   }
   /**
    * Downloads the shelf's pre-converted PNG cleanly via a tab-bound shelfToken.
@@ -683,40 +782,53 @@ var ImageShelfManager = class {
     if (!record || record.tabId !== tabId || record.expiresAt <= Date.now()) {
       return false;
     }
-    await ensureOffscreenDocument();
-    const requestId = generateToken("dlpng");
-    const resp = await chrome.runtime.sendMessage({
-      type: "OFFSCREEN_CREATE_PNG_BLOB_URL",
-      requestId,
-      pngBase64: record.pngBase64
-    });
-    if (!resp?.ok || !resp.url) return false;
-    const extOrigin = new URL(chrome.runtime.getURL("")).origin;
-    if (!isExtensionOwnedBlobUrl(resp.url, extOrigin)) {
+    const releaseLease = acquireOffscreenLease();
+    try {
+      await ensureOffscreenDocument();
+      const requestId = generateToken("dlpng");
+      const resp = await chrome.runtime.sendMessage({
+        type: "OFFSCREEN_CREATE_PNG_BLOB_URL",
+        requestId,
+        pngBase64: record.pngBase64
+      });
+      if (!resp?.ok || !resp.url) {
+        releaseLease();
+        return false;
+      }
+      const extOrigin = new URL(chrome.runtime.getURL("")).origin;
+      if (!isExtensionOwnedBlobUrl(resp.url, extOrigin)) {
+        releaseLease();
+        return false;
+      }
+      const downloadId = await chrome.downloads.download({
+        url: resp.url,
+        filename: sanitizePngFilename(record.filename),
+        saveAs: false
+      });
+      const blobUrl = resp.url;
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        void chrome.runtime.sendMessage({ type: "OFFSCREEN_REVOKE_URL", url: blobUrl }).catch(() => {
+        }).finally(() => releaseLease());
+      };
+      const onChanged = (delta) => {
+        if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
+          chrome.downloads.onChanged.removeListener(onChanged);
+          cleanup();
+        }
+      };
+      chrome.downloads.onChanged.addListener(onChanged);
+      setTimeout(() => {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        cleanup();
+      }, 6e4);
+      return true;
+    } catch {
+      releaseLease();
       return false;
     }
-    const downloadId = await chrome.downloads.download({
-      url: resp.url,
-      filename: sanitizePngFilename(record.filename),
-      saveAs: false
-    });
-    const blobUrl = resp.url;
-    const revokeLater = () => {
-      void chrome.runtime.sendMessage({ type: "OFFSCREEN_REVOKE_URL", url: blobUrl }).catch(() => {
-      });
-    };
-    const onChanged = (delta) => {
-      if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
-        chrome.downloads.onChanged.removeListener(onChanged);
-        revokeLater();
-      }
-    };
-    chrome.downloads.onChanged.addListener(onChanged);
-    setTimeout(() => {
-      chrome.downloads.onChanged.removeListener(onChanged);
-      revokeLater();
-    }, 6e4);
-    return true;
   }
 };
 
@@ -882,7 +994,8 @@ var GifJobManager = class {
       srcUrl,
       pageUrl,
       triedInPageFallback: false,
-      cancelled: false
+      cancelled: false,
+      releaseLease: acquireOffscreenLease()
     };
     this.jobs.set(jobId, job);
     const capLabel = options.maxBytes ? ` (under ${formatBytes(options.maxBytes)})` : "";
@@ -953,6 +1066,7 @@ var GifJobManager = class {
     if (job.cancelled && update.phase !== "cancelled") return;
     this.notifyTabProgress(job.tabId, job.frameId, update);
     if (update.phase === "cancelled") {
+      job.releaseLease();
       this.jobs.delete(job.jobId);
     }
   }
@@ -966,6 +1080,7 @@ var GifJobManager = class {
         }).catch(() => {
         });
       }
+      job?.releaseLease();
       this.jobs.delete(payload.jobId);
       return;
     }
@@ -982,18 +1097,23 @@ var GifJobManager = class {
       label: "Saving gif...",
       detail: `${formatBytes(payload.bytes)} \xB7 ${payload.width}\xD7${payload.height}`
     });
+    let leaseHandedToDownload = false;
     try {
       const downloadId = await chrome.downloads.download({
         url: payload.downloadUrl,
         filename: safeFilename,
         saveAs: false
       });
+      leaseHandedToDownload = true;
+      let cleaned = false;
       const revokeLater = () => {
+        if (cleaned) return;
+        cleaned = true;
         void this.sendToOffscreen({
           type: "OFFSCREEN_REVOKE_URL",
           url: payload.downloadUrl
         }).catch(() => {
-        });
+        }).finally(() => job.releaseLease());
       };
       const onChanged = (delta) => {
         if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
@@ -1033,6 +1153,9 @@ var GifJobManager = class {
         err instanceof Error ? err.message : "Download failed"
       );
     } finally {
+      if (!leaseHandedToDownload) {
+        job.releaseLease();
+      }
       this.jobs.delete(job.jobId);
     }
   }
@@ -1055,6 +1178,7 @@ var GifJobManager = class {
       label: "Gif conversion failed",
       error
     });
+    job.releaseLease();
     this.jobs.delete(jobId);
   }
   /**
@@ -1082,6 +1206,7 @@ var GifJobManager = class {
       percent: 0,
       label: "Conversion cancelled"
     });
+    job.releaseLease();
     this.jobs.delete(jobId);
     return true;
   }
@@ -1192,6 +1317,13 @@ chrome.runtime.onMessage.addListener(
         }
         void imageShelfManager.downloadShelfPng(tabId, rawMessage.shelfToken).then((ok) => sendResponse({ ok }));
         return true;
+      }
+      case "DISMISS_IMAGE_SHELF": {
+        const tabId = sender.tab?.id;
+        if (tabId !== void 0) {
+          imageShelfManager.dismissShelf(tabId, rawMessage.shelfToken);
+        }
+        return false;
       }
       case "GET_POPUP_STATE": {
         if (!isPopupSender(sender, runtimeId, popupPrefix)) {

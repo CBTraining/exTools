@@ -4,6 +4,12 @@ import {
   computeFrameDelta,
   quantizeAndIndexFrame,
 } from '../src/offscreen/frame-diff.js';
+import {
+  clampImageDimensions,
+  computeFastFingerprint,
+  MAX_IMAGE_DIMENSION,
+  parsePngDimensions,
+} from '../src/offscreen/image-converter.js';
 
 function makeStaticBgWithMovingBox(
   width: number,
@@ -106,5 +112,39 @@ describe('Frame-diff delta transparency & quantization optimizations', () => {
     expect(deltaBytes[deltaBytes.length - 1]).toBe(0x3b);
     // Expect at least 40% file-size savings on this partially moving clip
     expect(deltaBytes.byteLength).toBeLessThan(opaqueSize * 0.6);
+  });
+});
+
+describe('PNG fast-path & decompression-bomb guards', () => {
+  it('parses exact dimensions from a valid PNG IHDR header and rejects invalid bytes', () => {
+    const validPngHeader = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, // PNG signature
+      0x00, 0x00, 0x00, 0x0d, // IHDR length = 13
+      0x49, 0x48, 0x44, 0x52, // "IHDR"
+      0x00, 0x00, 0x05, 0x00, // width = 1280
+      0x00, 0x00, 0x02, 0xd0, // height = 720
+    ]);
+    expect(parsePngDimensions(validPngHeader)).toEqual({ width: 1280, height: 720 });
+    expect(parsePngDimensions(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBeNull();
+  });
+
+  it('proportionally clamps oversized image dimensions to protect memory', () => {
+    expect(clampImageDimensions(1920, 1080)).toEqual({
+      width: 1920,
+      height: 1080,
+      scaled: false,
+    });
+    expect(clampImageDimensions(20000, 10000)).toEqual({
+      width: MAX_IMAGE_DIMENSION,
+      height: MAX_IMAGE_DIMENSION / 2,
+      scaled: true,
+    });
+  });
+
+  it('generates distinct deterministic fingerprints for different PNG payloads', () => {
+    const a = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const b = new Uint8Array([1, 2, 3, 9, 5, 6, 7, 8]);
+    expect(computeFastFingerprint(a)).toBe(computeFastFingerprint(new Uint8Array(a)));
+    expect(computeFastFingerprint(a)).not.toBe(computeFastFingerprint(b));
   });
 });

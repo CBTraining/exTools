@@ -7,7 +7,7 @@ export const MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024; // 300 mb hard ceiling
 export const MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024; // 50 mb hard ceiling
 export const MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024; // ~52 mb binary ceiling
 export const MODAL_TOKEN_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const SHELF_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const SHELF_TOKEN_TTL_MS = 60 * 1000; // 60 seconds
 
 export function isExtensionOwnSender(
   sender: chrome.runtime.MessageSender,
