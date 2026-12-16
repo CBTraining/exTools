@@ -161,7 +161,18 @@ describe('Video drop-zone file detection', () => {
         items: [{ kind: 'file', type: 'video/mp4' }],
       },
     } as unknown as DragEvent;
-    expect(isDraggingVideoFile(mp4Drag)).toBe(true);
+    expect(isDraggingVideoFile(mp4Drag, false)).toBe(true);
+
+    // Windows/macOS Chrome often leaves item.type blank during dragenter/dragover for .mp4/.mov/.mkv
+    const emptyMimeOsDrag = {
+      dataTransfer: {
+        types: ['Files'],
+        items: [{ kind: 'file', type: '' }],
+      },
+    } as unknown as DragEvent;
+    expect(isDraggingVideoFile(emptyMimeOsDrag, false)).toBe(true);
+    // Internal page drags (e.g., dragging our PNG dock) must never trigger the video drop zone
+    expect(isDraggingVideoFile(emptyMimeOsDrag, true)).toBe(false);
 
     const pngDrag = {
       dataTransfer: {
@@ -169,7 +180,7 @@ describe('Video drop-zone file detection', () => {
         items: [{ kind: 'file', type: 'image/png' }],
       },
     } as unknown as DragEvent;
-    expect(isDraggingVideoFile(pngDrag)).toBe(false);
+    expect(isDraggingVideoFile(pngDrag, false)).toBe(false);
 
     const mkvFile = new File([new Uint8Array(64)], 'demo.mkv', { type: '' });
     const txtFile = new File([new Uint8Array(64)], 'notes.txt', { type: 'text/plain' });

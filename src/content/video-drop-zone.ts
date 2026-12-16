@@ -169,9 +169,16 @@ function createDropVideoIconSvg(): SVGSVGElement {
 }
 
 /**
- * Checks whether an active DragEvent carries a dragged video file from the OS.
+ * Checks whether an active DragEvent carries an external OS video file (or unknown-MIME
+ * OS file such as .mp4/.mov/.mkv on Windows/macOS where Chrome leaves `item.type` blank
+ * until `drop`). Ignores internal page drags and known non-video MIME types.
  */
-export function isDraggingVideoFile(event: DragEvent): boolean {
+export function isDraggingVideoFile(
+  event: DragEvent,
+  isInternalDrag = false
+): boolean {
+  if (isInternalDrag) return false;
+
   const dt = event.dataTransfer;
   if (!dt) return false;
 
@@ -181,22 +188,23 @@ export function isDraggingVideoFile(event: DragEvent): boolean {
 
   const items = dt.items;
   if (items && items.length > 0) {
-    let sawVideo = false;
-    let sawKnownNonVideo = false;
+    let sawFileItem = false;
+    let sawVideoOrUnknown = false;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (item.kind !== 'file') continue;
-      if (item.type.startsWith('video/')) {
-        sawVideo = true;
-      } else if (item.type) {
-        sawKnownNonVideo = true;
+      sawFileItem = true;
+      if (!item.type || item.type.startsWith('video/')) {
+        sawVideoOrUnknown = true;
       }
     }
-    if (sawVideo) return true;
-    if (sawKnownNonVideo) return false;
+    if (sawFileItem) {
+      return sawVideoOrUnknown;
+    }
   }
 
-  return false;
+  // Some OS/browser combinations set `types: ['Files']` with empty `items` during dragenter
+  return true;
 }
 
 /**
@@ -225,7 +233,10 @@ export class VideoDropZoneManager {
   private watchdogTimer: number | null = null;
   private closing = false;
 
-  constructor(private readonly onVideoDropped: (file: File) => void) {}
+  constructor(
+    private readonly onVideoDropped: (file: File) => void,
+    private readonly onUnsupportedFile?: (filename: string) => void
+  ) {}
 
   show(): void {
     this.resetWatchdog();
@@ -264,7 +275,7 @@ export class VideoDropZoneManager {
 
     const subtitle = document.createElement('div');
     subtitle.className = 'subtitle';
-    subtitle.textContent = 'Original size · under 50mb · auto download';
+    subtitle.textContent = 'mp4, mov, webm · original size · under 50mb';
 
     textCol.appendChild(title);
     textCol.appendChild(subtitle);
@@ -310,9 +321,12 @@ export class VideoDropZoneManager {
       e.stopPropagation();
       zoneDepth = 0;
       const file = extractDroppedVideoFile(e);
+      const firstDropped = e.dataTransfer?.files?.[0];
       this.hide();
       if (file) {
         this.onVideoDropped(file);
+      } else if (firstDropped && this.onUnsupportedFile) {
+        this.onUnsupportedFile(firstDropped.name || 'file');
       }
     });
 
@@ -349,10 +363,10 @@ export class VideoDropZoneManager {
 
   private resetWatchdog(): void {
     this.clearWatchdog();
-    // Auto-hide if dragover stops (e.g., user dragged the file back out of Chrome)
+    // Smoothly hide shortly after dragover stops (e.g., user dragged file back out of Chrome)
     this.watchdogTimer = window.setTimeout(() => {
       this.hide();
-    }, 1600);
+    }, 450);
   }
 
   private clearWatchdog(): void {

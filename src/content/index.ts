@@ -25,7 +25,7 @@ let lastRightClickedVideo: HTMLVideoElement | null = null;
 let lastHintSent: boolean | null = null;
 let tornDown = false;
 let dropZoneEnabled = true;
-let windowDragDepth = 0;
+let internalDragActive = false;
 
 interface PendingNativeCopy {
   suggestedFilename: string;
@@ -61,6 +61,7 @@ function teardownOrphanedScript(): void {
   document.removeEventListener('contextmenu', onDocumentContextMenu, true);
   document.removeEventListener('copy', onDocumentCopy, true);
   document.removeEventListener('visibilitychange', onVisibilityChange);
+  window.removeEventListener('dragstart', onWindowDragStart, true);
   window.removeEventListener('dragenter', onWindowDragEnter, true);
   window.removeEventListener('dragover', onWindowDragOver, true);
   window.removeEventListener('dragleave', onWindowDragLeave, true);
@@ -169,40 +170,48 @@ async function streamDroppedVideoFile(file: File): Promise<void> {
   }
 }
 
-const videoDropZone = new VideoDropZoneManager((file) => {
-  void streamDroppedVideoFile(file);
-});
+const videoDropZone = new VideoDropZoneManager(
+  (file) => {
+    void streamDroppedVideoFile(file);
+  },
+  (filename) => {
+    toastManager.update({
+      jobId: `drop_err_${Date.now().toString(36)}`,
+      phase: 'error',
+      percent: 0,
+      label: 'Unsupported file dropped',
+      error: `${filename} is not a supported video (mp4, mov, webm, mkv).`,
+    });
+  }
+);
+
+function onWindowDragStart(): void {
+  internalDragActive = true;
+  videoDropZone.hide();
+}
 
 function onWindowDragEnter(event: DragEvent): void {
   if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
-  if (!isDraggingVideoFile(event)) return;
-  windowDragDepth++;
+  if (!isDraggingVideoFile(event, internalDragActive)) return;
   videoDropZone.show();
 }
 
 function onWindowDragOver(event: DragEvent): void {
   if (!event.isTrusted || tornDown || !dropZoneEnabled) return;
-  if (windowDragDepth > 0) {
-    videoDropZone.refreshActivity();
-  } else if (isDraggingVideoFile(event)) {
-    windowDragDepth = 1;
+  if (isDraggingVideoFile(event, internalDragActive)) {
     videoDropZone.show();
   }
 }
 
 function onWindowDragLeave(event: DragEvent): void {
   if (tornDown) return;
-  if (windowDragDepth > 0) {
-    windowDragDepth--;
-    if (windowDragDepth === 0 || (event.clientX <= 0 && event.clientY <= 0)) {
-      windowDragDepth = 0;
-      videoDropZone.hide();
-    }
+  if (event.relatedTarget === null && event.clientX <= 0 && event.clientY <= 0) {
+    videoDropZone.hide();
   }
 }
 
 function onWindowDropOrEnd(): void {
-  windowDragDepth = 0;
+  internalDragActive = false;
   videoDropZone.hide();
 }
 
@@ -565,6 +574,7 @@ if (window === window.top) {
   syncActiveShelf();
   syncDropZoneSetting();
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('dragstart', onWindowDragStart, true);
   window.addEventListener('dragenter', onWindowDragEnter, true);
   window.addEventListener('dragover', onWindowDragOver, true);
   window.addEventListener('dragleave', onWindowDragLeave, true);
