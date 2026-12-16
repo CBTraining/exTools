@@ -1,6 +1,6 @@
 // Ultra-minimal pure-Node PNG icon generator for exTools:
 // Smooth rounded squircle filled with our lime (#a3e635) -> teal (#2dd4bf) -> purple (#a855f7)
-// gradient and a single crisp geometric dark `x` mark centered inside (zero shadows, zero clutter).
+// gradient and a clean, bold minimalist diagonal wrench centered inside (zero shadows).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -76,6 +76,38 @@ function sdCapsule(px, py, ax, ay, bx, by, r) {
   return Math.hypot(pax - bax * h, pay - bay * h) - r;
 }
 
+// Smooth union for clean organic neck join between wrench handle and head
+function smin(a, b, k) {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+}
+
+// Signed distance to a clean diagonal open-end wrench (handle bottom-left -> jaws top-right)
+function sdWrench(nx, ny, isSmall) {
+  // Rotate 45 deg so +u points top-right (nx > 0, ny < 0) and v is perpendicular
+  const invSqrt2 = 0.70710678;
+  const u = (nx - ny) * invSqrt2;
+  const v = (nx + ny) * invSqrt2;
+
+  // Handle shaft along u from bottom-left to head neck (optically centered)
+  const shaftRadius = isSmall ? 0.13 : 0.115;
+  const dShaft = sdCapsule(u, v, -0.50, 0.0, 0.18, 0.0, shaftRadius);
+
+  // Rounded wrench head at top-right
+  const headRadius = isSmall ? 0.32 : 0.305;
+  const dHead = Math.hypot(u - 0.285, v) - headRadius;
+
+  // Blend shaft smoothly into head
+  const dBody = smin(dShaft, dHead, 0.07);
+
+  // Clean U-shaped jaw cutout opening toward +u (top-right)
+  const jawHalfWidth = isSmall ? 0.115 : 0.105;
+  const dCut = sdCapsule(u, v, 0.285, 0.0, 0.74, 0.0, jawHalfWidth);
+
+  // Subtract jaw cutout from body
+  return Math.max(dBody, -dCut);
+}
+
 function sampleGradient(t) {
   // 3-stop smooth gradient: #a3e635 (0.0) -> #2dd4bf (0.52) -> #a855f7 (1.0)
   const clamped = Math.max(0, Math.min(1, t));
@@ -98,6 +130,7 @@ function sampleGradient(t) {
 function renderIcon(size) {
   const rgba = Buffer.alloc(size * size * 4);
   const aa = 1.4 / size;
+  const isSmall = size <= 16;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -108,22 +141,16 @@ function renderIcon(size) {
       const tileAlpha = Math.max(0, Math.min(1, 0.5 - dTile / (aa * 2)));
       if (tileAlpha <= 0) continue;
 
-      // Diagonal lime -> teal -> purple gradient across the squircle
       const t = (nx * 0.62 + ny * 0.52 + 1.0) / 2.0;
       let [r, g, b] = sampleGradient(t);
 
-      // Single crisp, minimal geometric `x` centered inside
-      const arm = 0.36;
-      const thickness = size <= 16 ? 0.145 : 0.125;
-      const d1 = sdCapsule(nx, ny, -arm, -arm, arm, arm, thickness);
-      const d2 = sdCapsule(nx, ny, arm, -arm, -arm, arm, thickness);
-      const dMark = Math.min(d1, d2);
-      const markMask = Math.max(0, Math.min(1, 0.5 - dMark / (aa * 2)));
+      const dWrench = sdWrench(nx, ny, isSmall);
+      const wrenchMask = Math.max(0, Math.min(1, 0.5 - dWrench / (aa * 2)));
 
-      if (markMask > 0) {
-        r = r * (1 - markMask) + 8 * markMask;
-        g = g * (1 - markMask) + 10 * markMask;
-        b = b * (1 - markMask) + 12 * markMask;
+      if (wrenchMask > 0) {
+        r = r * (1 - wrenchMask) + 8 * wrenchMask;
+        g = g * (1 - wrenchMask) + 10 * wrenchMask;
+        b = b * (1 - wrenchMask) + 12 * wrenchMask;
       }
 
       const idx = (y * size + x) * 4;
@@ -141,4 +168,4 @@ for (const size of [16, 32, 48, 128]) {
   const png = renderIcon(size);
   fs.writeFileSync(path.join(iconsDir, `icon${size}.png`), png);
 }
-console.log('Generated simple exTools gradient icons (16, 32, 48, 128).');
+console.log('Generated minimal exTools wrench icons (16, 32, 48, 128).');
