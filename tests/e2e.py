@@ -169,7 +169,16 @@ def run_e2e():
                 }"""
             )
             assert design_ok["ok"], f"Design check failed: {design_ok}"
-            print("[E2E] Popup design invariants verified (zero shadows, zero uppercase)!")
+            quicksand_loaded = popup.evaluate(
+                """async () => {
+                  await document.fonts.ready;
+                  return Array.from(document.fonts).some(
+                    f => f.family.replace(/['"]/g, '') === 'Quicksand' && f.status === 'loaded'
+                  );
+                }"""
+            )
+            assert quicksand_loaded, "Quicksand font failed to load in popup!"
+            print("[E2E] Popup design invariants & local Quicksand font verified!")
 
             # Update size cap to 15mb and verify dynamic menu label updates
             popup.fill("#sizeCapMb", "15")
@@ -437,7 +446,16 @@ def run_e2e():
                 }"""
             )
             assert dock_state["exists"] and dock_state["closedShadow"], f"Dock check failed: {dock_state}"
-            print(f"[E2E] Top-right draggable PNG dock verified (closed Shadow DOM): {dock_state}")
+            page_font_loaded = page.evaluate(
+                """async () => {
+                  await document.fonts.ready;
+                  return Array.from(document.fonts).some(
+                    f => f.family.replace(/['"]/g, '') === 'exToolsQuicksand' && f.status === 'loaded'
+                  );
+                }"""
+            )
+            assert page_font_loaded, "exToolsQuicksand FontFace failed to load on webpage!"
+            print(f"[E2E] Top-right draggable PNG dock & local Quicksand FontFace verified: {dock_state}")
 
             context.close()
             print("[E2E] ALL CHECKS PASSED!")

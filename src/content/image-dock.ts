@@ -1,5 +1,6 @@
 import { formatBytes } from '../shared/storage.js';
 import type { ImageShelfPayload } from '../shared/types.js';
+import { ensureQuicksandLoaded, EXTOOLS_FONT_FAMILY } from './font-loader.js';
 
 const DOCK_HOST_ID = 'extools-image-dock-host';
 const AUTO_HIDE_MS = 18000;
@@ -11,7 +12,7 @@ const DOCK_STYLES = `
     top: 18px;
     right: 18px;
     z-index: 2147483647;
-    font-family: "Inter", "SF Pro Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: ${EXTOOLS_FONT_FAMILY};
     -webkit-font-smoothing: antialiased;
     pointer-events: none;
   }
@@ -349,6 +350,7 @@ export class ImageDockManager {
 
   show(payload: ImageShelfPayload, writeToClipboard: boolean): void {
     this.disposeCurrent();
+    ensureQuicksandLoaded();
 
     const pngBlob = base64ToPngBlob(payload.pngBase64);
     const pngFile = new File([pngBlob], payload.filename, { type: 'image/png' });

@@ -1,4 +1,5 @@
 import type { JobProgressUpdate } from '../shared/types.js';
+import { ensureQuicksandLoaded, EXTOOLS_FONT_FAMILY } from './font-loader.js';
 
 const HOST_ID = 'extools-toast-host';
 
@@ -9,7 +10,7 @@ const TOAST_STYLES = `
     right: 20px;
     bottom: 20px;
     z-index: 2147483647;
-    font-family: "Inter", "SF Pro Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: ${EXTOOLS_FONT_FAMILY};
     pointer-events: none;
     -webkit-font-smoothing: antialiased;
   }
@@ -294,6 +295,7 @@ export class ToastManager {
   constructor(private readonly onCancelJob: (jobId: string) => void) {}
 
   private ensureHost(): HTMLDivElement {
+    ensureQuicksandLoaded();
     if (this.stackEl && document.getElementById(HOST_ID)) {
       return this.stackEl;
     }
