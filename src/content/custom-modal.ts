@@ -53,9 +53,27 @@ const MODAL_STYLES = `
     -webkit-backdrop-filter: blur(20px);
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.13);
-    border-radius: 16px;
+    border-radius: 18px;
     padding: 18px 20px 20px;
     animation: cc-modal-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .modal::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .modal::-webkit-scrollbar-track {
+    background: transparent;
+    margin: 8px 0;
+  }
+
+  .modal::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+  }
+
+  .modal::-webkit-scrollbar-thumb:hover {
+    background: rgba(45, 212, 191, 0.55);
   }
 
   @keyframes cc-modal-in {
