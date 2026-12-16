@@ -1,11 +1,11 @@
 // src/shared/storage.ts
 function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 b";
+  if (bytes < 1024) return `${Math.round(bytes)} b`;
   const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  if (kb < 1024) return `${kb.toFixed(1)} kb`;
   const mb = kb / 1024;
-  return `${mb.toFixed(2)} MB`;
+  return `${mb.toFixed(2)} mb`;
 }
 
 // src/popup/index.ts
@@ -13,6 +13,8 @@ var actionsListEl = document.getElementById("actionsList");
 var recentListEl = document.getElementById("recentList");
 var saveStatusEl = document.getElementById("saveStatus");
 var resetBtn = document.getElementById("resetBtn");
+var imageShelfEnabledEl = document.getElementById("imageShelfEnabled");
+var autoDetectNativeCopyEl = document.getElementById("autoDetectNativeCopy");
 var sizeCapMbEl = document.getElementById("sizeCapMb");
 var defaultFpsEl = document.getElementById("defaultFps");
 var defaultMaxWidthEl = document.getElementById("defaultMaxWidth");
@@ -22,6 +24,7 @@ var defaultDitherEl = document.getElementById("defaultDither");
 var detectOverlayVideosEl = document.getElementById("detectOverlayVideos");
 var currentSettings = null;
 var statusTimer = null;
+var resetting = false;
 function flashStatus(text) {
   saveStatusEl.textContent = text;
   if (statusTimer !== null) window.clearTimeout(statusTimer);
@@ -70,6 +73,8 @@ function renderActions(actions, settings) {
   }
 }
 function renderSettingsControls(settings) {
+  imageShelfEnabledEl.checked = settings.imageShelf.enabled;
+  autoDetectNativeCopyEl.checked = settings.imageShelf.autoDetectNativeCopy;
   sizeCapMbEl.value = String(settings.gifDefaults.sizeCapMb);
   defaultFpsEl.value = String(settings.gifDefaults.fps);
   defaultMaxWidthEl.value = String(settings.gifDefaults.maxWidth);
@@ -83,7 +88,7 @@ function renderRecentJobs(jobs) {
   if (jobs.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-note";
-    empty.textContent = "Right-click any video on a webpage to convert it to a GIF.";
+    empty.textContent = "Right-click any video on a webpage to convert it to a gif.";
     recentListEl.appendChild(empty);
     return;
   }
@@ -98,7 +103,7 @@ function renderRecentJobs(jobs) {
     name.title = job.filename;
     const meta = document.createElement("div");
     meta.className = "recent-meta";
-    const capText = job.cappedToMb ? ` \xB7 <${job.cappedToMb}MB` : "";
+    const capText = job.cappedToMb ? ` \xB7 <${job.cappedToMb}mb` : "";
     meta.textContent = `${job.width}\xD7${job.height} \xB7 ${job.fps} fps \xB7 ${job.frames}f${capText}`;
     left.appendChild(name);
     left.appendChild(meta);
@@ -120,9 +125,8 @@ async function updateSettings(patch) {
   renderSettingsControls(res.settings);
   flashStatus("Saved");
 }
-var resetting = false;
 function bindEvents() {
-  const syncGifDefaults = () => {
+  const syncAllSettings = () => {
     if (!currentSettings || resetting) return;
     const cap = Math.max(1, Math.min(500, Math.round(Number(sizeCapMbEl.value) || 50)));
     void updateSettings({
@@ -135,16 +139,22 @@ function bindEvents() {
         maxDurationSec: Number(defaultMaxDurationEl.value),
         dither: defaultDitherEl.checked
       },
+      imageShelf: {
+        enabled: imageShelfEnabledEl.checked,
+        autoDetectNativeCopy: autoDetectNativeCopyEl.checked
+      },
       detectOverlayVideos: detectOverlayVideosEl.checked
     });
   };
-  sizeCapMbEl.addEventListener("change", syncGifDefaults);
-  defaultFpsEl.addEventListener("change", syncGifDefaults);
-  defaultMaxWidthEl.addEventListener("change", syncGifDefaults);
-  defaultMaxColorsEl.addEventListener("change", syncGifDefaults);
-  defaultMaxDurationEl.addEventListener("change", syncGifDefaults);
-  defaultDitherEl.addEventListener("change", syncGifDefaults);
-  detectOverlayVideosEl.addEventListener("change", syncGifDefaults);
+  imageShelfEnabledEl.addEventListener("change", syncAllSettings);
+  autoDetectNativeCopyEl.addEventListener("change", syncAllSettings);
+  sizeCapMbEl.addEventListener("change", syncAllSettings);
+  defaultFpsEl.addEventListener("change", syncAllSettings);
+  defaultMaxWidthEl.addEventListener("change", syncAllSettings);
+  defaultMaxColorsEl.addEventListener("change", syncAllSettings);
+  defaultMaxDurationEl.addEventListener("change", syncAllSettings);
+  defaultDitherEl.addEventListener("change", syncAllSettings);
+  detectOverlayVideosEl.addEventListener("change", syncAllSettings);
   resetBtn.addEventListener("mousedown", () => {
     resetting = true;
   });

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ContextCraft Settings</title>
+  <title>ContextCraft</title>
   <link rel="stylesheet" href="./popup.css" />
 </head>
 <body>
@@ -12,8 +12,8 @@
       <div class="brand">
         <img class="brand-icon" src="../icons/icon48.png" alt="ContextCraft" />
         <div>
-          <h1>ContextCraft</h1>
-          <p class="tagline">Smart right-click actions</p>
+          <h1 class="gradient-text">ContextCraft</h1>
+          <p class="tagline">Minimal right-click tools</p>
         </div>
       </div>
       <button id="resetBtn" class="ghost-btn" type="button" title="Reset defaults">Reset</button>
@@ -22,8 +22,8 @@
     <main class="content">
       <section class="card">
         <div class="card-title-row">
-          <h2>Right-Click Actions</h2>
-          <span class="badge-pill">Modular</span>
+          <h2 class="gradient-text">Right-click actions</h2>
+          <span class="badge-pill">modular</span>
         </div>
         <div id="actionsList" class="actions-list">
           <div class="empty-note">Loading actions...</div>
@@ -32,17 +32,33 @@
 
       <section class="card">
         <div class="card-title-row">
-          <h2>Video → GIF Defaults</h2>
+          <h2 class="gradient-text">Image shelf</h2>
+        </div>
+        <div class="toggles toggles-top">
+          <label class="switch-row">
+            <span>Show draggable png thumbnail on copy</span>
+            <input id="imageShelfEnabled" type="checkbox" />
+          </label>
+          <label class="switch-row">
+            <span>Auto-detect native "Copy image"</span>
+            <input id="autoDetectNativeCopy" type="checkbox" />
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title-row">
+          <h2 class="gradient-text">Video to gif defaults</h2>
         </div>
 
         <div class="field-grid">
           <label class="field">
-            <span>Size-Cap Preset (MB)</span>
+            <span>Size-cap preset (mb)</span>
             <input id="sizeCapMb" type="number" min="1" max="500" step="1" />
           </label>
 
           <label class="field">
-            <span>Default FPS</span>
+            <span>Default frame rate</span>
             <select id="defaultFps">
               <option value="8">8 fps</option>
               <option value="10">10 fps</option>
@@ -54,18 +70,18 @@
           </label>
 
           <label class="field">
-            <span>Max Width</span>
+            <span>Max width</span>
             <select id="defaultMaxWidth">
               <option value="0">Original (up to 1280px)</option>
               <option value="720">720px</option>
-              <option value="640">640px (Recommended)</option>
+              <option value="640">640px (recommended)</option>
               <option value="480">480px</option>
               <option value="360">360px</option>
             </select>
           </label>
 
           <label class="field">
-            <span>Palette Quality</span>
+            <span>Color palette</span>
             <select id="defaultMaxColors">
               <option value="256">High (256 colors)</option>
               <option value="128">Balanced (128 colors)</option>
@@ -74,10 +90,10 @@
           </label>
 
           <label class="field field-full">
-            <span>Instant Capture Max Duration</span>
+            <span>Instant capture max duration</span>
             <select id="defaultMaxDuration">
               <option value="15">First 15 seconds</option>
-              <option value="30">First 30 seconds (Recommended)</option>
+              <option value="30">First 30 seconds (recommended)</option>
               <option value="60">First 60 seconds</option>
               <option value="0">Full video (no cap)</option>
             </select>
@@ -98,7 +114,7 @@
 
       <section class="card">
         <div class="card-title-row">
-          <h2>Recent GIFs</h2>
+          <h2 class="gradient-text">Recent gifs</h2>
         </div>
         <div id="recentList" class="recent-list">
           <div class="empty-note">Right-click any video on a webpage to get started.</div>
@@ -108,7 +124,7 @@
 
     <footer class="footer">
       <span id="saveStatus" class="status-text">Ready</span>
-      <span class="version">v1.0.0 · 100% local</span>
+      <span class="version">v1.1.0 · local</span>
     </footer>
   </div>
 

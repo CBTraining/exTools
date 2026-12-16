@@ -838,8 +838,10 @@ var require_gifenc = __commonJS({
 
 // src/shared/security.ts
 var MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024;
+var MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024;
 var MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024;
 var MODAL_TOKEN_TTL_MS = 10 * 60 * 1e3;
+var SHELF_TOKEN_TTL_MS = 5 * 60 * 1e3;
 function isBackgroundSender(sender, runtimeId, extensionOriginPrefix) {
   if (sender.id !== runtimeId || sender.tab !== void 0) return false;
   return sender.url === void 0 || sender.url.startsWith(extensionOriginPrefix);
@@ -853,6 +855,7 @@ function isSafeHttpVideoUrl(url) {
     return false;
   }
 }
+var isSafeHttpUrl = isSafeHttpVideoUrl;
 function isExtensionOwnedBlobUrl(url, extensionOrigin) {
   if (typeof url !== "string") return false;
   const expectedPrefix = `blob:${extensionOrigin}/`;
@@ -868,15 +871,25 @@ function isAllowedVideoContentType(contentTypeHeader) {
   }
   return false;
 }
+function isAllowedImageContentType(contentTypeHeader) {
+  if (!contentTypeHeader) return true;
+  const mime = contentTypeHeader.split(";")[0].trim().toLowerCase();
+  if (!mime) return true;
+  if (mime.startsWith("image/")) return true;
+  if (mime === "application/octet-stream" || mime === "binary/octet-stream") {
+    return true;
+  }
+  return false;
+}
 
 // src/shared/storage.ts
 function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 b";
+  if (bytes < 1024) return `${Math.round(bytes)} b`;
   const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  if (kb < 1024) return `${kb.toFixed(1)} kb`;
   const mb = kb / 1024;
-  return `${mb.toFixed(2)} MB`;
+  return `${mb.toFixed(2)} mb`;
 }
 
 // src/offscreen/gif-encoder.ts
@@ -926,6 +939,187 @@ var JobCancelledError = class extends Error {
     this.name = "JobCancelledError";
   }
 };
+
+// src/offscreen/image-converter.ts
+function bytesToBase64(bytes) {
+  const chunkSize = 32768;
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(
+      String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + chunkSize)))
+    );
+  }
+  return btoa(parts.join(""));
+}
+function computeFastFingerprint(bytes) {
+  let h1 = 2166136261 ^ bytes.length;
+  let h2 = 16777619 ^ bytes.length;
+  const step = Math.max(1, Math.floor(bytes.length / 2048));
+  for (let i = 0; i < bytes.length; i += step) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ b + (i & 255), 2246822507) >>> 0;
+  }
+  return `${bytes.length.toString(36)}_${h1.toString(36)}_${h2.toString(36)}`;
+}
+async function decodeToCanvas(blob) {
+  if (typeof createImageBitmap === "function" && blob.type !== "image/svg+xml") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const width = Math.max(1, bitmap.width);
+        const height = Math.max(1, bitmap.height);
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("2d canvas unavailable");
+        ctx.drawImage(bitmap, 0, 0);
+        return { canvas, width, height };
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+    }
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = "async";
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("Could not decode image data"));
+      img.src = objectUrl;
+    });
+    const width = Math.max(1, img.naturalWidth || img.width || 512);
+    const height = Math.max(1, img.naturalHeight || img.height || 512);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2d canvas unavailable");
+    ctx.drawImage(img, 0, 0, width, height);
+    return { canvas, width, height };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+async function convertImageBlobToPng(blob) {
+  if (blob.size === 0) {
+    throw new Error("Image data was empty");
+  }
+  if (blob.size > MAX_FETCH_IMAGE_BYTES) {
+    throw new Error(
+      `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+    );
+  }
+  const { canvas, width, height } = await decodeToCanvas(blob);
+  const pngBlob = await new Promise((resolve, reject) => {
+    canvas.toBlob((out) => {
+      if (out) resolve(out);
+      else reject(new Error("Failed to encode png"));
+    }, "image/png");
+  });
+  canvas.width = 0;
+  canvas.height = 0;
+  const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+  return {
+    pngBase64: bytesToBase64(pngBytes),
+    width,
+    height,
+    bytes: pngBytes.byteLength,
+    fingerprint: computeFastFingerprint(pngBytes)
+  };
+}
+async function fetchImageBlob(imageUrl, includeCredentials) {
+  if (!isSafeHttpUrl(imageUrl)) {
+    throw new Error("Unsupported image url protocol");
+  }
+  const resp = await fetch(imageUrl, {
+    credentials: includeCredentials ? "include" : "omit",
+    redirect: "follow"
+  });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} while fetching image`);
+  }
+  const contentType = resp.headers.get("content-type");
+  if (!isAllowedImageContentType(contentType)) {
+    throw new Error(`Refused non-image content type (${contentType})`);
+  }
+  const lenHeader = resp.headers.get("content-length");
+  if (lenHeader) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > MAX_FETCH_IMAGE_BYTES) {
+      throw new Error(
+        `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+      );
+    }
+  }
+  if (!resp.body) {
+    const blob = await resp.blob();
+    if (blob.size > MAX_FETCH_IMAGE_BYTES) {
+      throw new Error(
+        `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+      );
+    }
+    return blob;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > MAX_FETCH_IMAGE_BYTES) {
+        await reader.cancel();
+        throw new Error(
+          `Image exceeds maximum size (${formatBytes(MAX_FETCH_IMAGE_BYTES)})`
+        );
+      }
+      chunks.push(new Uint8Array(value));
+    }
+  }
+  const mime = contentType && contentType.toLowerCase().startsWith("image/") ? contentType.split(";")[0].trim() : "image/png";
+  return new Blob(chunks, { type: mime });
+}
+async function readClipboardImageAsPng() {
+  const pasteTarget = document.createElement("div");
+  pasteTarget.contentEditable = "true";
+  pasteTarget.style.position = "fixed";
+  pasteTarget.style.opacity = "0";
+  pasteTarget.style.pointerEvents = "none";
+  document.body.appendChild(pasteTarget);
+  let capturedFile = null;
+  const onPaste = (event) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file && file.size > 0) {
+          capturedFile = file;
+          break;
+        }
+      }
+    }
+    event.preventDefault();
+  };
+  document.addEventListener("paste", onPaste, true);
+  try {
+    pasteTarget.focus();
+    document.execCommand("paste");
+  } finally {
+    document.removeEventListener("paste", onPaste, true);
+    pasteTarget.remove();
+  }
+  if (!capturedFile) {
+    return null;
+  }
+  return await convertImageBlobToPng(capturedFile);
+}
 
 // src/offscreen/video-converter.ts
 var import_gifenc3 = __toESM(require_gifenc(), 1);
@@ -1586,7 +1780,7 @@ async function runStreamingPass(video, srcWidth, srcHeight, startSec, durationSe
     plan.maxColors
   );
   const backend = extractor.capabilities.backend;
-  const hwLabel = backend === "webgl2-gpu" ? "GPU" : "CPU";
+  const hwLabel = backend === "webgl2-gpu" ? "gpu" : "cpu";
   const workersLabel = pool.workerCount > 0 ? `${pool.workerCount} worker${pool.workerCount === 1 ? "" : "s"}` : "1 thread";
   const accelLabel = `${hwLabel} \xB7 ${workersLabel}`;
   const applyCpuDither = plan.dither && !extractor.capabilities.gpuDithered;
@@ -1692,7 +1886,7 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
         jobId,
         phase: pass > 1 ? "optimizing" : "encoding",
         percent: pass === 1 ? 10 : 52,
-        label: pass > 1 ? `Optimizing for <${formatBytes(options.maxBytes ?? 0)}${passTag}...` : "Converting frames to GIF...",
+        label: pass > 1 ? `Optimizing for <${formatBytes(options.maxBytes ?? 0)}${passTag}...` : "Converting frames to gif...",
         detail: `${plan.width}\xD7${plan.height} \xB7 ${plan.fps} fps \xB7 ${plan.maxColors} colors`
       });
       lastResult = await runStreamingPass(
@@ -1712,7 +1906,7 @@ async function convertVideoBlobToGif(jobId, videoBlob, options, isCancelled, emi
             jobId,
             phase: pass > 1 ? "optimizing" : "encoding",
             percent: Math.round(base + doneFrames / totalFrames * span),
-            label: pass > 1 ? `Optimizing${passTag} (${doneFrames}/${totalFrames})` : `Encoding GIF (${doneFrames}/${totalFrames})`,
+            label: pass > 1 ? `Optimizing${passTag} (${doneFrames}/${totalFrames})` : `Encoding gif (${doneFrames}/${totalFrames})`,
             detail: `${plan.width}\xD7${plan.height} \xB7 ${plan.fps} fps \xB7 ${accelLabel}`
           });
         }
@@ -1783,9 +1977,9 @@ function emitProgress(update) {
     update
   });
 }
-function base64ToBlob(base64, mimeType) {
+function base64ToBlob(base64, mimeType, fallbackMime = "video/webm") {
   if (base64.length > MAX_INPAGE_BASE64_CHARS) {
-    throw new Error("Captured video clip exceeds maximum safe memory limit.");
+    throw new Error("Captured media exceeds maximum safe memory limit.");
   }
   const binary = atob(base64);
   const len = binary.length;
@@ -1793,7 +1987,7 @@ function base64ToBlob(base64, mimeType) {
   for (let i = 0; i < len; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const safeMime = mimeType && mimeType.startsWith("video/") ? mimeType : "video/webm";
+  const safeMime = mimeType && (mimeType.startsWith("video/") || mimeType.startsWith("image/")) ? mimeType : fallbackMime;
   return new Blob([bytes], { type: safeMime });
 }
 async function runConversionJob(jobId, getBlob, options) {
@@ -1832,7 +2026,7 @@ async function runConversionJob(jobId, getBlob, options) {
         label: "Conversion cancelled"
       });
     } else {
-      const message = err instanceof Error ? err.message : "Unexpected GIF conversion error";
+      const message = err instanceof Error ? err.message : "Unexpected gif conversion error";
       sendToBackground({
         type: "OFFSCREEN_JOB_ERROR",
         jobId,
@@ -1846,7 +2040,7 @@ async function runConversionJob(jobId, getBlob, options) {
 }
 async function fetchVideoBlob(jobId, videoUrl, includeCredentials) {
   if (!isSafeHttpVideoUrl(videoUrl)) {
-    throw new Error("Blocked unsupported video URL protocol.");
+    throw new Error("Blocked unsupported video url protocol.");
   }
   emitProgress({
     jobId,
@@ -1917,10 +2111,10 @@ async function fetchVideoBlob(jobId, videoUrl, includeCredentials) {
   return new Blob(chunks, { type: safeMime });
 }
 chrome.runtime.onMessage.addListener(
-  (rawMessage, sender) => {
-    if (!rawMessage || typeof rawMessage !== "object") return;
+  (rawMessage, sender, sendResponse) => {
+    if (!rawMessage || typeof rawMessage !== "object") return false;
     if (!isBackgroundSender(sender, chrome.runtime.id, chrome.runtime.getURL(""))) {
-      return;
+      return false;
     }
     switch (rawMessage.type) {
       case "OFFSCREEN_CONVERT_VIDEO_URL": {
@@ -1930,16 +2124,106 @@ chrome.runtime.onMessage.addListener(
           () => fetchVideoBlob(jobId, videoUrl, Boolean(includeCredentials)),
           options
         );
-        break;
+        return false;
       }
       case "OFFSCREEN_CONVERT_VIDEO_BASE64": {
         const { jobId, mimeType, base64Data, options } = rawMessage;
         void runConversionJob(
           jobId,
-          async () => base64ToBlob(base64Data, mimeType),
+          async () => base64ToBlob(base64Data, mimeType, "video/webm"),
           options
         );
-        break;
+        return false;
+      }
+      case "OFFSCREEN_CONVERT_IMAGE_URL": {
+        const { requestId, imageUrl, includeCredentials } = rawMessage;
+        void (async () => {
+          try {
+            const blob = await fetchImageBlob(imageUrl, Boolean(includeCredentials));
+            const res = await convertImageBlobToPng(blob);
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: true,
+              ...res
+            });
+          } catch (err) {
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : "Image conversion failed"
+            });
+          }
+        })();
+        return false;
+      }
+      case "OFFSCREEN_CONVERT_IMAGE_BASE64": {
+        const { requestId, mimeType, base64Data } = rawMessage;
+        void (async () => {
+          try {
+            const blob = base64ToBlob(base64Data, mimeType, "image/png");
+            const res = await convertImageBlobToPng(blob);
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: true,
+              ...res
+            });
+          } catch (err) {
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : "Image conversion failed"
+            });
+          }
+        })();
+        return false;
+      }
+      case "OFFSCREEN_READ_CLIPBOARD_IMAGE": {
+        const { requestId } = rawMessage;
+        void (async () => {
+          try {
+            const res = await readClipboardImageAsPng();
+            if (!res) {
+              sendToBackground({
+                type: "OFFSCREEN_IMAGE_RESULT",
+                requestId,
+                ok: false,
+                error: "No image in clipboard"
+              });
+              return;
+            }
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: true,
+              ...res
+            });
+          } catch (err) {
+            sendToBackground({
+              type: "OFFSCREEN_IMAGE_RESULT",
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : "Clipboard read failed"
+            });
+          }
+        })();
+        return false;
+      }
+      case "OFFSCREEN_CREATE_PNG_BLOB_URL": {
+        try {
+          const blob = base64ToBlob(rawMessage.pngBase64, "image/png", "image/png");
+          const url = URL.createObjectURL(blob);
+          sendResponse({ ok: true, url });
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : "Failed to build png blob url"
+          });
+        }
+        return false;
       }
       case "OFFSCREEN_CANCEL_JOB": {
         cancelledJobs.add(rawMessage.jobId);
@@ -1948,7 +2232,7 @@ chrome.runtime.onMessage.addListener(
           ctrl.abort();
           activeFetchControllers.delete(rawMessage.jobId);
         }
-        break;
+        return false;
       }
       case "OFFSCREEN_REVOKE_URL": {
         const extOrigin = new URL(chrome.runtime.getURL("")).origin;
@@ -1958,8 +2242,10 @@ chrome.runtime.onMessage.addListener(
           } catch {
           }
         }
-        break;
+        return false;
       }
+      default:
+        return false;
     }
   }
 );

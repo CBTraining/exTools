@@ -12,9 +12,11 @@ import {
   resetSettings,
   saveSettings,
 } from '../shared/storage.js';
+import { ImageShelfManager } from './image-shelf-manager.js';
 import { GifJobManager } from './job-manager.js';
 
 const jobManager = new GifJobManager();
+const imageShelfManager = new ImageShelfManager();
 let settingsWriteQueue: Promise<void> = Promise.resolve();
 
 const registry = createActionRegistry({
@@ -22,6 +24,9 @@ const registry = createActionRegistry({
     startInstantConversion: (ctx, mode) =>
       jobManager.startInstantConversion(ctx, mode),
     openCustomModal: (ctx) => jobManager.openCustomModal(ctx),
+  },
+  imageShelf: {
+    copyImageAsPng: (ctx) => imageShelfManager.copyImageAsPngFromContextMenu(ctx),
   },
 });
 
@@ -94,6 +99,53 @@ chrome.runtime.onMessage.addListener(
         const ok = jobManager.cancelJob(rawMessage.jobId, tabId);
         sendResponse({ ok });
         return false;
+      }
+
+      case 'IMAGE_COPIED_BY_URL': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) return false;
+        const pageUrl = sender.url ?? sender.tab?.url ?? '';
+        void imageShelfManager.handleCopiedImageUrl(
+          tabId,
+          pageUrl,
+          rawMessage.imageUrl,
+          rawMessage.suggestedFilename
+        );
+        return false;
+      }
+
+      case 'IMAGE_COPIED_BASE64': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) return false;
+        void imageShelfManager.handleCopiedImageBase64(
+          tabId,
+          rawMessage.mimeType,
+          rawMessage.base64Data,
+          rawMessage.suggestedFilename,
+          false
+        );
+        return false;
+      }
+
+      case 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) return false;
+        void imageShelfManager
+          .checkClipboardForCopiedImage(tabId, rawMessage.suggestedFilename)
+          .then((found) => sendResponse({ found }));
+        return true;
+      }
+
+      case 'DOWNLOAD_SHELF_PNG': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        void imageShelfManager
+          .downloadShelfPng(tabId, rawMessage.shelfToken)
+          .then((ok) => sendResponse({ ok }));
+        return true;
       }
 
       case 'GET_POPUP_STATE': {
@@ -170,6 +222,14 @@ chrome.runtime.onMessage.addListener(
           return false;
         }
         void jobManager.handleOffscreenError(rawMessage.jobId, rawMessage.error);
+        return false;
+      }
+
+      case 'OFFSCREEN_IMAGE_RESULT': {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        imageShelfManager.handleOffscreenImageResult(rawMessage);
         return false;
       }
 

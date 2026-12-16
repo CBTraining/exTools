@@ -2,6 +2,7 @@ import type {
   ActionDescriptor,
   ExtensionSettings,
   GifConversionOptions,
+  ImageShelfPayload,
   JobProgressUpdate,
   RecentJobRecord,
   VideoTargetMetadata,
@@ -14,13 +15,31 @@ export type BackgroundMessage =
     }
   | {
       type: 'START_CUSTOM_GIF_JOB';
-      /** Single-use cryptographic token issued by background when user clicked "Save as GIF (Custom...)" */
       modalToken: string;
       options: GifConversionOptions;
     }
   | {
       type: 'CANCEL_JOB';
       jobId: string;
+    }
+  | {
+      type: 'IMAGE_COPIED_BY_URL';
+      imageUrl: string;
+      suggestedFilename?: string;
+    }
+  | {
+      type: 'IMAGE_COPIED_BASE64';
+      mimeType: string;
+      base64Data: string;
+      suggestedFilename?: string;
+    }
+  | {
+      type: 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE';
+      suggestedFilename?: string;
+    }
+  | {
+      type: 'DOWNLOAD_SHELF_PNG';
+      shelfToken: string;
     }
   | {
       type: 'GET_POPUP_STATE';
@@ -52,6 +71,17 @@ export type BackgroundMessage =
       type: 'OFFSCREEN_JOB_ERROR';
       jobId: string;
       error: string;
+    }
+  | {
+      type: 'OFFSCREEN_IMAGE_RESULT';
+      requestId: string;
+      ok: boolean;
+      pngBase64?: string;
+      width?: number;
+      height?: number;
+      bytes?: number;
+      fingerprint?: string;
+      error?: string;
     };
 
 export type ContentMessage =
@@ -78,6 +108,11 @@ export type ContentMessage =
   | {
       type: 'CANCEL_IN_PAGE_CAPTURE';
       jobId: string;
+    }
+  | {
+      type: 'SHOW_IMAGE_SHELF';
+      payload: ImageShelfPayload;
+      writeToClipboard: boolean;
     };
 
 export type OffscreenMessage =
@@ -85,7 +120,6 @@ export type OffscreenMessage =
       type: 'OFFSCREEN_CONVERT_VIDEO_URL';
       jobId: string;
       videoUrl: string;
-      /** Only send ambient cookies when videoUrl is same-origin with the right-clicked page */
       includeCredentials: boolean;
       options: GifConversionOptions;
     }
@@ -95,6 +129,27 @@ export type OffscreenMessage =
       mimeType: string;
       base64Data: string;
       options: GifConversionOptions;
+    }
+  | {
+      type: 'OFFSCREEN_CONVERT_IMAGE_URL';
+      requestId: string;
+      imageUrl: string;
+      includeCredentials: boolean;
+    }
+  | {
+      type: 'OFFSCREEN_CONVERT_IMAGE_BASE64';
+      requestId: string;
+      mimeType: string;
+      base64Data: string;
+    }
+  | {
+      type: 'OFFSCREEN_READ_CLIPBOARD_IMAGE';
+      requestId: string;
+    }
+  | {
+      type: 'OFFSCREEN_CREATE_PNG_BLOB_URL';
+      requestId: string;
+      pngBase64: string;
     }
   | {
       type: 'OFFSCREEN_REVOKE_URL';

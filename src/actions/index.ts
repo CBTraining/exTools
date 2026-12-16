@@ -1,3 +1,7 @@
+import {
+  createImageShelfModule,
+  type ImageShelfHandlers,
+} from './image-shelf/index.js';
 import { ActionRegistry } from './registry.js';
 import {
   createVideoToGifModule,
@@ -6,20 +10,17 @@ import {
 
 export interface RegistryDependencies {
   videoToGif: VideoToGifHandlers;
+  imageShelf: ImageShelfHandlers;
 }
 
 /**
  * Central registration point for all right-click action modules.
- *
- * To add a new right-click feature in the future (e.g., Image -> PNG, Copy Clean URL):
- * 1. Create a module under `src/actions/<your-module>/index.ts` returning a `ContextActionModule`.
- * 2. Register it below with `registry.registerModule(...)`.
- * The context menu builder, settings toggles in the popup, and click router wire up automatically.
  */
 export function createActionRegistry(deps: RegistryDependencies): ActionRegistry {
   const registry = new ActionRegistry();
 
   registry.registerModule(createVideoToGifModule(deps.videoToGif));
+  registry.registerModule(createImageShelfModule(deps.imageShelf));
 
   return registry;
 }

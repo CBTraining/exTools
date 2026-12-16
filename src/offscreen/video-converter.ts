@@ -131,7 +131,7 @@ async function runStreamingPass(
   );
 
   const backend = extractor.capabilities.backend;
-  const hwLabel = backend === 'webgl2-gpu' ? 'GPU' : 'CPU';
+  const hwLabel = backend === 'webgl2-gpu' ? 'gpu' : 'cpu';
   const workersLabel =
     pool.workerCount > 0
       ? `${pool.workerCount} worker${pool.workerCount === 1 ? '' : 's'}`
@@ -292,7 +292,7 @@ export async function convertVideoBlobToGif(
         label:
           pass > 1
             ? `Optimizing for <${formatBytes(options.maxBytes ?? 0)}${passTag}...`
-            : 'Converting frames to GIF...',
+            : 'Converting frames to gif...',
         detail: `${plan.width}×${plan.height} · ${plan.fps} fps · ${plan.maxColors} colors`,
       });
 
@@ -316,7 +316,7 @@ export async function convertVideoBlobToGif(
             label:
               pass > 1
                 ? `Optimizing${passTag} (${doneFrames}/${totalFrames})`
-                : `Encoding GIF (${doneFrames}/${totalFrames})`,
+                : `Encoding gif (${doneFrames}/${totalFrames})`,
             detail: `${plan.width}×${plan.height} · ${plan.fps} fps · ${accelLabel}`,
           });
         }

@@ -270,14 +270,14 @@ export class GifJobManager {
     this.jobs.set(jobId, job);
 
     const capLabel = options.maxBytes
-      ? ` (Under ${formatBytes(options.maxBytes)})`
+      ? ` (under ${formatBytes(options.maxBytes)})`
       : '';
 
     this.notifyTabProgress(tabId, frameId, {
       jobId,
       phase: 'starting',
       percent: 2,
-      label: `Preparing GIF conversion${capLabel}...`,
+      label: `Preparing gif conversion${capLabel}...`,
       detail: options.filename,
     });
 
@@ -394,7 +394,7 @@ export class GifJobManager {
       jobId: job.jobId,
       phase: 'saving',
       percent: 98,
-      label: 'Saving GIF...',
+      label: 'Saving gif...',
       detail: `${formatBytes(payload.bytes)} · ${payload.width}×${payload.height}`,
     });
 
@@ -440,7 +440,7 @@ export class GifJobManager {
         createdAt: Date.now(),
       });
 
-      const capBadge = payload.cappedToMb ? ` · <${payload.cappedToMb}MB` : '';
+      const capBadge = payload.cappedToMb ? ` · <${payload.cappedToMb}mb` : '';
       this.notifyTabProgress(job.tabId, job.frameId, {
         jobId: job.jobId,
         phase: 'done',
@@ -479,7 +479,7 @@ export class GifJobManager {
       jobId,
       phase: 'error',
       percent: 0,
-      label: 'GIF conversion failed',
+      label: 'Gif conversion failed',
       error,
     });
     this.jobs.delete(jobId);

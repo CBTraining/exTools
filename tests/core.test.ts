@@ -197,9 +197,11 @@ describe('Modular ActionRegistry', () => {
 
     const startInstantConversion = vi.fn().mockResolvedValue(undefined);
     const openCustomModal = vi.fn().mockResolvedValue(undefined);
+    const copyImageAsPng = vi.fn().mockResolvedValue(undefined);
 
     const registry = createActionRegistry({
       videoToGif: { startInstantConversion, openCustomModal },
+      imageShelf: { copyImageAsPng },
     });
 
     const customSettings = {
@@ -209,10 +211,13 @@ describe('Modular ActionRegistry', () => {
 
     await registry.rebuildContextMenus(customSettings);
 
-    // 3 primary actions + 3 hidden overlay fallback actions
-    expect(created).toHaveLength(6);
+    // 3 primary video actions + 3 hidden overlay video actions + 1 image action = 7
+    expect(created).toHaveLength(7);
     const cappedItem = created.find((c) => c.id === 'video-save-gif-capped');
-    expect(cappedItem?.title).toBe('Save as GIF (Under 25MB)');
+    expect(cappedItem?.title).toBe('Save as gif (under 25mb)');
+
+    const imageItem = created.find((c) => c.id === 'image-copy-png');
+    expect(imageItem?.title).toBe('Copy image as png');
 
     const overlayItem = created.find(
       (c) => c.id === `${OVERLAY_MENU_PREFIX}video-save-gif-capped`
@@ -247,6 +252,6 @@ describe('Storage & filename helpers', () => {
       'funny_cat.gif'
     );
     expect(sanitizeFilename('a/b:c*d?e')).toBe('a_b_c_d_e');
-    expect(formatBytes(50 * 1024 * 1024)).toBe('50.00 MB');
+    expect(formatBytes(50 * 1024 * 1024)).toBe('50.00 mb');
   });
 });

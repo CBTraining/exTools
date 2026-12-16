@@ -10,6 +10,11 @@ import {
 import { formatBytes } from '../shared/storage.js';
 import type { GifConversionOptions, JobProgressUpdate } from '../shared/types.js';
 import { JobCancelledError } from './gif-encoder.js';
+import {
+  convertImageBlobToPng,
+  fetchImageBlob,
+  readClipboardImageAsPng,
+} from './image-converter.js';
 import { convertVideoBlobToGif } from './video-converter.js';
 
 const cancelledJobs = new Set<string>();
@@ -28,9 +33,9 @@ function emitProgress(update: JobProgressUpdate): void {
   });
 }
 
-function base64ToBlob(base64: string, mimeType: string): Blob {
+function base64ToBlob(base64: string, mimeType: string, fallbackMime = 'video/webm'): Blob {
   if (base64.length > MAX_INPAGE_BASE64_CHARS) {
-    throw new Error('Captured video clip exceeds maximum safe memory limit.');
+    throw new Error('Captured media exceeds maximum safe memory limit.');
   }
   const binary = atob(base64);
   const len = binary.length;
@@ -38,7 +43,10 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   for (let i = 0; i < len; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const safeMime = mimeType && mimeType.startsWith('video/') ? mimeType : 'video/webm';
+  const safeMime =
+    mimeType && (mimeType.startsWith('video/') || mimeType.startsWith('image/'))
+      ? mimeType
+      : fallbackMime;
   return new Blob([bytes], { type: safeMime });
 }
 
@@ -90,7 +98,7 @@ async function runConversionJob(
       });
     } else {
       const message =
-        err instanceof Error ? err.message : 'Unexpected GIF conversion error';
+        err instanceof Error ? err.message : 'Unexpected gif conversion error';
       sendToBackground({
         type: 'OFFSCREEN_JOB_ERROR',
         jobId,
@@ -109,7 +117,7 @@ async function fetchVideoBlob(
   includeCredentials: boolean
 ): Promise<Blob> {
   if (!isSafeHttpVideoUrl(videoUrl)) {
-    throw new Error('Blocked unsupported video URL protocol.');
+    throw new Error('Blocked unsupported video url protocol.');
   }
 
   emitProgress({
@@ -149,7 +157,6 @@ async function fetchVideoBlob(
     }
   }
 
-  // Stream-read with hard byte ceiling so chunked/unbounded responses cannot exhaust RAM
   if (!response.body) {
     const blob = await response.blob();
     if (blob.size === 0) throw new Error('Video source returned empty data');
@@ -196,14 +203,17 @@ async function fetchVideoBlob(
 }
 
 chrome.runtime.onMessage.addListener(
-  (rawMessage: OffscreenMessage, sender: chrome.runtime.MessageSender) => {
-    if (!rawMessage || typeof rawMessage !== 'object') return;
+  (
+    rawMessage: OffscreenMessage,
+    sender: chrome.runtime.MessageSender,
+    sendResponse: (response?: unknown) => void
+  ) => {
+    if (!rawMessage || typeof rawMessage !== 'object') return false;
 
-    // Only accept commands originating from our own extension background worker
     if (
       !isBackgroundSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))
     ) {
-      return;
+      return false;
     }
 
     switch (rawMessage.type) {
@@ -214,17 +224,111 @@ chrome.runtime.onMessage.addListener(
           () => fetchVideoBlob(jobId, videoUrl, Boolean(includeCredentials)),
           options
         );
-        break;
+        return false;
       }
 
       case 'OFFSCREEN_CONVERT_VIDEO_BASE64': {
         const { jobId, mimeType, base64Data, options } = rawMessage;
         void runConversionJob(
           jobId,
-          async () => base64ToBlob(base64Data, mimeType),
+          async () => base64ToBlob(base64Data, mimeType, 'video/webm'),
           options
         );
-        break;
+        return false;
+      }
+
+      case 'OFFSCREEN_CONVERT_IMAGE_URL': {
+        const { requestId, imageUrl, includeCredentials } = rawMessage;
+        void (async () => {
+          try {
+            const blob = await fetchImageBlob(imageUrl, Boolean(includeCredentials));
+            const res = await convertImageBlobToPng(blob);
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: true,
+              ...res,
+            });
+          } catch (err) {
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : 'Image conversion failed',
+            });
+          }
+        })();
+        return false;
+      }
+
+      case 'OFFSCREEN_CONVERT_IMAGE_BASE64': {
+        const { requestId, mimeType, base64Data } = rawMessage;
+        void (async () => {
+          try {
+            const blob = base64ToBlob(base64Data, mimeType, 'image/png');
+            const res = await convertImageBlobToPng(blob);
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: true,
+              ...res,
+            });
+          } catch (err) {
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : 'Image conversion failed',
+            });
+          }
+        })();
+        return false;
+      }
+
+      case 'OFFSCREEN_READ_CLIPBOARD_IMAGE': {
+        const { requestId } = rawMessage;
+        void (async () => {
+          try {
+            const res = await readClipboardImageAsPng();
+            if (!res) {
+              sendToBackground({
+                type: 'OFFSCREEN_IMAGE_RESULT',
+                requestId,
+                ok: false,
+                error: 'No image in clipboard',
+              });
+              return;
+            }
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: true,
+              ...res,
+            });
+          } catch (err) {
+            sendToBackground({
+              type: 'OFFSCREEN_IMAGE_RESULT',
+              requestId,
+              ok: false,
+              error: err instanceof Error ? err.message : 'Clipboard read failed',
+            });
+          }
+        })();
+        return false;
+      }
+
+      case 'OFFSCREEN_CREATE_PNG_BLOB_URL': {
+        try {
+          const blob = base64ToBlob(rawMessage.pngBase64, 'image/png', 'image/png');
+          const url = URL.createObjectURL(blob);
+          sendResponse({ ok: true, url });
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to build png blob url',
+          });
+        }
+        return false;
       }
 
       case 'OFFSCREEN_CANCEL_JOB': {
@@ -234,7 +338,7 @@ chrome.runtime.onMessage.addListener(
           ctrl.abort();
           activeFetchControllers.delete(rawMessage.jobId);
         }
-        break;
+        return false;
       }
 
       case 'OFFSCREEN_REVOKE_URL': {
@@ -246,8 +350,11 @@ chrome.runtime.onMessage.addListener(
             // Ignore already-revoked URLs
           }
         }
-        break;
+        return false;
       }
+
+      default:
+        return false;
     }
   }
 );

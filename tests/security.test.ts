@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isAllowedImageContentType,
   isAllowedVideoContentType,
   isBackgroundSender,
   isExtensionOwnedBlobUrl,
@@ -12,6 +13,7 @@ import {
   mergeSettings,
   sanitizeGifFilename,
   sanitizeGifOptions,
+  sanitizePngFilename,
 } from '../src/shared/storage.js';
 
 const EXT_ID = 'abcdefghijklmnopabcdefghijklmnop';
@@ -141,6 +143,10 @@ describe('URL, credential scoping, MIME, and download guards', () => {
     expect(isAllowedVideoContentType('text/html; charset=utf-8')).toBe(false);
     expect(isAllowedVideoContentType('application/json')).toBe(false);
     expect(isAllowedVideoContentType('image/svg+xml')).toBe(false);
+    expect(isAllowedImageContentType('image/webp')).toBe(true);
+    expect(isAllowedImageContentType('image/avif')).toBe(true);
+    expect(isAllowedImageContentType('text/html')).toBe(false);
+    expect(isAllowedImageContentType('application/javascript')).toBe(false);
   });
 });
 
@@ -151,6 +157,8 @@ describe('Filename & options sanitization', () => {
     expect(sanitizeGifFilename('CON')).toBe('clip.gif');
     expect(sanitizeGifFilename('NUL.gif')).toBe('clip.gif');
     expect(sanitizeGifFilename('my_clip.gif')).toBe('my_clip.gif');
+    expect(sanitizePngFilename('../../photo.webp')).toBe('photo.png');
+    expect(sanitizePngFilename('CON.jpg')).toBe('image.png');
   });
 
   it('clamps untrusted option values and corrupted storage safely', () => {

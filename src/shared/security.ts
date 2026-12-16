@@ -1,11 +1,13 @@
 /**
  * Security guards for MV3 message origin verification, URL validation,
- * credential scoping, and safe download enforcement.
+ * credential scoping, MIME filtering, and safe download enforcement.
  */
 
-export const MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024; // 300 MB hard ceiling
-export const MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024; // ~52 MB binary ceiling
+export const MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024; // 300 mb hard ceiling
+export const MAX_FETCH_IMAGE_BYTES = 50 * 1024 * 1024; // 50 mb hard ceiling
+export const MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024; // ~52 mb binary ceiling
 export const MODAL_TOKEN_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const SHELF_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 export function isExtensionOwnSender(
   sender: chrome.runtime.MessageSender,
@@ -50,14 +52,13 @@ export function isBackgroundSender(
   extensionOriginPrefix: string
 ): boolean {
   if (sender.id !== runtimeId || sender.tab !== undefined) return false;
-  // Service worker messages in Chrome have sender.url equal to the SW script URL or undefined
   return (
     sender.url === undefined || sender.url.startsWith(extensionOriginPrefix)
   );
 }
 
 /**
- * Only allows http: or https: video URLs for offscreen fetch (blocks file:, chrome:, javascript:, data:).
+ * Only allows http: or https: URLs for offscreen fetch (blocks file:, chrome:, javascript:, data:).
  */
 export function isSafeHttpVideoUrl(url?: string): url is string {
   if (!url || typeof url !== 'string') return false;
@@ -68,6 +69,8 @@ export function isSafeHttpVideoUrl(url?: string): url is string {
     return false;
   }
 }
+
+export const isSafeHttpUrl = isSafeHttpVideoUrl;
 
 /**
  * Verifies that a download URL is strictly a blob URL minted by our own extension origin.
@@ -82,8 +85,7 @@ export function isExtensionOwnedBlobUrl(
 }
 
 /**
- * Returns true only when the video URL shares the exact origin of the page
- * where the user right-clicked — limiting ambient cookie forwarding.
+ * Returns true only when two URLs share the exact same origin — limiting ambient cookie forwarding.
  */
 export function isSameOriginUrl(urlA?: string, urlB?: string): boolean {
   if (!urlA || !urlB) return false;
@@ -111,6 +113,21 @@ export function isAllowedVideoContentType(contentTypeHeader: string | null): boo
     mime === 'application/mp4' ||
     mime === 'application/ogg'
   ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether an HTTP Content-Type header is plausible for raster/vector image media
+ * and rejects HTML/JS/JSON document responses.
+ */
+export function isAllowedImageContentType(contentTypeHeader: string | null): boolean {
+  if (!contentTypeHeader) return true;
+  const mime = contentTypeHeader.split(';')[0].trim().toLowerCase();
+  if (!mime) return true;
+  if (mime.startsWith('image/')) return true;
+  if (mime === 'application/octet-stream' || mime === 'binary/octet-stream') {
     return true;
   }
   return false;

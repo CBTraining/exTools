@@ -26,9 +26,9 @@ export async function ensureOffscreenDocument(): Promise<void> {
   creatingPromise = chrome.offscreen
     .createDocument({
       url: OFFSCREEN_DOCUMENT_PATH,
-      reasons: [chrome.offscreen.Reason.BLOBS],
+      reasons: [chrome.offscreen.Reason.BLOBS, chrome.offscreen.Reason.CLIPBOARD],
       justification:
-        'Decode video frames onto an offscreen canvas and encode optimized GIF blobs.',
+        'Decode video frames to gif blobs, pre-convert copied images to png, and detect copied clipboard images.',
     })
     .catch((err) => {
       // Ignore race where an offscreen document already exists

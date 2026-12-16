@@ -14,15 +14,22 @@ const MODAL_STYLES = `
     position: fixed;
     inset: 0;
     z-index: 2147483647;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    font-family: "Inter", "SF Pro Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+    font-family: inherit;
+    box-shadow: none !important;
   }
 
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 8, 18, 0.68);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
+    background: rgba(0, 0, 0, 0.58);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -37,16 +44,35 @@ const MODAL_STYLES = `
 
   .modal {
     width: 100%;
-    max-width: 460px;
+    max-width: 448px;
     max-height: 92vh;
     overflow-y: auto;
-    background: #10131f;
-    color: #f8fafc;
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    border-radius: 18px;
-    box-shadow: 0 28px 64px rgba(0, 0, 0, 0.55);
+    background: rgba(8, 10, 12, 0.86);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 16px;
     padding: 18px 20px 20px;
-    box-sizing: border-box;
+    animation: cc-modal-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes cc-modal-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .gradient-text {
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
   }
 
   .top-bar {
@@ -62,29 +88,33 @@ const MODAL_STYLES = `
     gap: 10px;
   }
 
-  .logo-dot {
+  .logo-badge {
     width: 28px;
     height: 28px;
     border-radius: 8px;
-    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(163, 230, 53, 0.3);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-weight: 800;
-    font-size: 13px;
-    color: #fff;
+  }
+
+  .logo-badge svg {
+    width: 15px;
+    height: 15px;
+    display: block;
   }
 
   h2 {
     margin: 0;
     font-size: 15px;
-    font-weight: 700;
-    color: #f8fafc;
+    font-weight: 650;
+    letter-spacing: -0.015em;
   }
 
   .subtitle {
     font-size: 11.5px;
-    color: #94a3b8;
+    color: rgba(255, 255, 255, 0.58);
     margin-top: 1px;
   }
 
@@ -92,52 +122,54 @@ const MODAL_STYLES = `
     width: 28px;
     height: 28px;
     border-radius: 8px;
-    border: 1px solid rgba(148, 163, 184, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     background: rgba(255, 255, 255, 0.04);
-    color: #94a3b8;
+    color: rgba(255, 255, 255, 0.72);
     font-size: 16px;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
   }
 
   .close-btn:hover {
-    background: rgba(255, 255, 255, 0.12);
-    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(163, 230, 53, 0.45);
+    color: #ffffff;
   }
 
   .preview-card {
     display: flex;
     gap: 12px;
     align-items: center;
-    background: rgba(30, 41, 59, 0.52);
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 12px;
-    padding: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 11px;
+    padding: 9px 10px;
     margin-bottom: 14px;
   }
 
   .thumb {
-    width: 88px;
-    height: 54px;
-    border-radius: 8px;
+    width: 84px;
+    height: 50px;
+    border-radius: 7px;
     object-fit: cover;
-    background: #1e293b;
+    background: rgba(255, 255, 255, 0.05);
     flex-shrink: 0;
   }
 
   .thumb-placeholder {
-    width: 88px;
-    height: 54px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, #1e293b, #312e81);
+    width: 84px;
+    height: 50px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #a5b4fc;
-    font-size: 12px;
-    font-weight: 700;
+    font-size: 11.5px;
+    font-weight: 550;
     flex-shrink: 0;
   }
 
@@ -150,16 +182,18 @@ const MODAL_STYLES = `
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-top: 4px;
+    margin-top: 5px;
   }
 
   .pill {
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
     padding: 2px 7px;
     border-radius: 999px;
-    background: rgba(99, 102, 241, 0.16);
-    color: #c7d2fe;
+    background: rgba(45, 212, 191, 0.1);
+    border: 1px solid rgba(45, 212, 191, 0.25);
+    color: #2dd4bf;
   }
 
   .section {
@@ -175,13 +209,13 @@ const MODAL_STYLES = `
 
   label {
     font-size: 12px;
-    font-weight: 600;
-    color: #cbd5e1;
+    font-weight: 550;
+    color: rgba(255, 255, 255, 0.85);
   }
 
   .hint {
     font-size: 11px;
-    color: #94a3b8;
+    color: rgba(255, 255, 255, 0.56);
   }
 
   .trim-grid {
@@ -192,19 +226,19 @@ const MODAL_STYLES = `
 
   .input-box {
     width: 100%;
-    box-sizing: border-box;
-    background: rgba(15, 23, 42, 0.9);
-    border: 1px solid rgba(148, 163, 184, 0.24);
-    border-radius: 9px;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
     padding: 7px 10px;
-    color: #f8fafc;
-    font-size: 13px;
+    color: #ffffff;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
     outline: none;
+    transition: border-color 0.15s ease;
   }
 
   .input-box:focus {
-    border-color: #818cf8;
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
+    border-color: #2dd4bf;
   }
 
   .chip-row {
@@ -214,34 +248,33 @@ const MODAL_STYLES = `
   }
 
   .chip {
-    border: 1px solid rgba(148, 163, 184, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     background: rgba(255, 255, 255, 0.04);
-    color: #cbd5e1;
+    color: rgba(255, 255, 255, 0.82);
     border-radius: 8px;
     padding: 5px 10px;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
-    transition: all 0.14s;
+    transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, transform 0.1s ease;
   }
 
   .chip:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+  }
+
+  .chip:active {
+    transform: scale(0.97);
   }
 
   .chip.active {
-    background: linear-gradient(135deg, #6366f1, #7c3aed);
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
     border-color: transparent;
-    color: #ffffff;
-    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
-  }
-
-  .inline-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    color: #080a0c;
+    font-weight: 650;
   }
 
   .toggle-label {
@@ -250,12 +283,48 @@ const MODAL_STYLES = `
     gap: 8px;
     cursor: pointer;
     font-size: 12px;
-    color: #cbd5e1;
+    color: rgba(255, 255, 255, 0.8);
+  }
+
+  .toggle-label input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 28px;
+    height: 16px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    position: relative;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }
+
+  .toggle-label input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #ffffff;
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease;
+  }
+
+  .toggle-label input[type="checkbox"]:checked {
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    border-color: transparent;
+  }
+
+  .toggle-label input[type="checkbox"]:checked::after {
+    transform: translateX(12px);
+    background: #080a0c;
   }
 
   .estimate-bar {
-    background: rgba(30, 41, 59, 0.6);
-    border: 1px solid rgba(148, 163, 184, 0.16);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 10px;
     padding: 9px 12px;
     display: flex;
@@ -263,15 +332,22 @@ const MODAL_STYLES = `
     align-items: center;
     margin: 14px 0 15px;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
 
   .estimate-value {
-    font-weight: 700;
-    color: #38efba;
+    font-weight: 650;
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
   }
 
   .estimate-value.capped {
-    color: #fbbf24;
+    background: linear-gradient(90deg, #a3e635 0%, #2dd4bf 50%, #a855f7 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
   }
 
   .footer {
@@ -281,44 +357,54 @@ const MODAL_STYLES = `
   }
 
   .btn-secondary {
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    background: rgba(255, 255, 255, 0.05);
-    color: #e2e8f0;
-    padding: 9px 14px;
-    border-radius: 10px;
-    font-size: 13px;
-    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(255, 255, 255, 0.88);
+    padding: 8px 14px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 550;
     cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
   }
 
   .btn-secondary:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+
+  .btn-secondary:active {
+    transform: scale(0.97);
   }
 
   .btn-primary {
     border: none;
-    background: linear-gradient(135deg, #6366f1, #8b5cf6);
-    color: #ffffff;
-    padding: 9px 18px;
-    border-radius: 10px;
-    font-size: 13px;
-    font-weight: 700;
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    color: #080a0c;
+    padding: 8px 16px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 650;
     cursor: pointer;
-    box-shadow: 0 8px 20px rgba(99, 102, 241, 0.38);
+    transition: filter 0.15s ease, transform 0.1s ease;
   }
 
   .btn-primary:hover {
-    filter: brightness(1.08);
+    filter: brightness(1.06);
+  }
+
+  .btn-primary:active {
+    transform: scale(0.97);
   }
 
   .quick-link {
     background: none;
     border: none;
-    color: #818cf8;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 11.5px;
+    font-weight: 550;
     cursor: pointer;
     padding: 0;
+    color: #2dd4bf;
   }
 
   .quick-link:hover {
@@ -331,7 +417,48 @@ const MODAL_STYLES = `
     align-items: center;
     gap: 8px;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
 `;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createPlayIconSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('fill', 'none');
+
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const grad = document.createElementNS(SVG_NS, 'linearGradient');
+  grad.setAttribute('id', 'cc-modal-grad');
+  grad.setAttribute('x1', '0%');
+  grad.setAttribute('y1', '0%');
+  grad.setAttribute('x2', '100%');
+  grad.setAttribute('y2', '100%');
+
+  const s1 = document.createElementNS(SVG_NS, 'stop');
+  s1.setAttribute('offset', '0%');
+  s1.setAttribute('stop-color', '#a3e635');
+  const s2 = document.createElementNS(SVG_NS, 'stop');
+  s2.setAttribute('offset', '100%');
+  s2.setAttribute('stop-color', '#2dd4bf');
+  grad.appendChild(s1);
+  grad.appendChild(s2);
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  const play = document.createElementNS(SVG_NS, 'path');
+  play.setAttribute('d', 'M6.5 4.8L15.2 10L6.5 15.2V4.8Z');
+  play.setAttribute('fill', 'url(#cc-modal-grad)');
+  svg.appendChild(play);
+
+  return svg;
+}
 
 export class CustomGifModal {
   private host: HTMLDivElement | null = null;
@@ -379,31 +506,32 @@ export class CustomGifModal {
     const modal = document.createElement('div');
     modal.className = 'modal';
     modal.setAttribute('role', 'dialog');
-    modal.setAttribute('aria-label', 'Save as GIF (Custom)');
+    modal.setAttribute('aria-label', 'Save as gif (custom)');
 
-    // Top bar (built strictly with DOM nodes, zero innerHTML)
     const topBar = document.createElement('div');
     topBar.className = 'top-bar';
 
     const titleGroup = document.createElement('div');
     titleGroup.className = 'title-group';
 
-    const logoDot = document.createElement('div');
-    logoDot.className = 'logo-dot';
-    logoDot.textContent = 'G';
+    const logoBadge = document.createElement('div');
+    logoBadge.className = 'logo-badge';
+    logoBadge.appendChild(createPlayIconSvg());
 
     const headingWrap = document.createElement('div');
     const h2 = document.createElement('h2');
-    h2.textContent = 'Save as GIF (Custom)';
+    h2.className = 'gradient-text';
+    h2.textContent = 'Save as gif (custom)';
     const subtitle = document.createElement('div');
     subtitle.className = 'subtitle';
     subtitle.textContent = 'Trim, tune quality, or enforce a strict file-size cap';
     headingWrap.appendChild(h2);
     headingWrap.appendChild(subtitle);
 
-    titleGroup.appendChild(logoDot);
+    titleGroup.appendChild(logoBadge);
     titleGroup.appendChild(headingWrap);
     topBar.appendChild(titleGroup);
+
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'close-btn';
@@ -423,8 +551,8 @@ export class CustomGifModal {
       previewCard.appendChild(img);
     } else {
       const ph = document.createElement('div');
-      ph.className = 'thumb-placeholder';
-      ph.textContent = 'VIDEO';
+      ph.className = 'thumb-placeholder gradient-text';
+      ph.textContent = 'video';
       previewCard.appendChild(ph);
     }
 
@@ -432,7 +560,7 @@ export class CustomGifModal {
     metaInfo.className = 'meta-info';
     const metaTitle = document.createElement('div');
     metaTitle.style.fontSize = '12.5px';
-    metaTitle.style.fontWeight = '600';
+    metaTitle.style.fontWeight = '550';
     metaTitle.style.whiteSpace = 'nowrap';
     metaTitle.style.overflow = 'hidden';
     metaTitle.style.textOverflow = 'ellipsis';
@@ -448,7 +576,8 @@ export class CustomGifModal {
 
     const durPill = document.createElement('span');
     durPill.className = 'pill';
-    durPill.textContent = metadata.duration > 0 ? `${metadata.duration.toFixed(1)}s` : 'Live / stream';
+    durPill.textContent =
+      metadata.duration > 0 ? `${metadata.duration.toFixed(1)}s` : 'Live stream';
     pills.appendChild(durPill);
 
     if (metadata.isBlob) {
@@ -461,11 +590,10 @@ export class CustomGifModal {
     previewCard.appendChild(metaInfo);
     modal.appendChild(previewCard);
 
-    // Estimate readout element (declared early for updates)
     const estimateBar = document.createElement('div');
     estimateBar.className = 'estimate-bar';
     const estimateLabel = document.createElement('span');
-    estimateLabel.style.color = '#94a3b8';
+    estimateLabel.style.color = 'rgba(255, 255, 255, 0.62)';
     const estimateVal = document.createElement('span');
     estimateVal.className = 'estimate-value';
     estimateBar.appendChild(estimateLabel);
@@ -494,7 +622,7 @@ export class CustomGifModal {
       );
       const capBytes = getEffectiveCapBytes();
 
-      estimateLabel.textContent = `Clip ${clipDur.toFixed(1)}s · ${dims.width}×${dims.height} @ ${state.fps} fps`;
+      estimateLabel.textContent = `Clip ${clipDur.toFixed(1)}s · ${dims.width}×${dims.height} · ${state.fps} fps`;
       if (capBytes && rawEst > capBytes) {
         estimateVal.className = 'estimate-value capped';
         estimateVal.textContent = `Auto-fit < ${formatBytes(capBytes)}`;
@@ -510,7 +638,7 @@ export class CustomGifModal {
     const trimHead = document.createElement('div');
     trimHead.className = 'section-head';
     const trimLabel = document.createElement('label');
-    trimLabel.textContent = 'Trim Range (seconds)';
+    trimLabel.textContent = 'Trim range (seconds)';
     trimHead.appendChild(trimLabel);
 
     const quickTrimWrap = document.createElement('div');
@@ -581,7 +709,6 @@ export class CustomGifModal {
     trimSection.appendChild(trimGrid);
     modal.appendChild(trimSection);
 
-    // Helper for chip groups
     function addChipGroup<T extends string | number>(
       title: string,
       items: { label: string; value: T }[],
@@ -621,9 +748,8 @@ export class CustomGifModal {
       return sec;
     }
 
-    // FPS chips
     addChipGroup(
-      'Frame Rate (FPS)',
+      'Frame rate',
       [8, 10, 12, 15, 20, 24].map((v) => ({ label: `${v} fps`, value: v })),
       state.fps,
       (v) => {
@@ -631,9 +757,8 @@ export class CustomGifModal {
       }
     );
 
-    // Max Width chips
     addChipGroup(
-      'Resolution (Max Width)',
+      'Max width',
       [
         { label: 'Original', value: 0 },
         { label: '720px', value: 720 },
@@ -647,9 +772,8 @@ export class CustomGifModal {
       }
     );
 
-    // Palette + Dither
     const palSec = addChipGroup(
-      'Color Palette',
+      'Color palette',
       [
         { label: 'High (256)', value: 256 },
         { label: 'Balanced (128)', value: 128 },
@@ -676,36 +800,35 @@ export class CustomGifModal {
     ditherRow.appendChild(ditherLbl);
     palSec.appendChild(ditherRow);
 
-    // Target File Size Cap
     const customMbWrap = document.createElement('div');
     customMbWrap.className = 'custom-mb-wrap';
     customMbWrap.style.display = 'none';
     const customMbInput = document.createElement('input');
     customMbInput.type = 'number';
     customMbInput.className = 'input-box';
-    customMbInput.min = '1';
+    customMbInput.min = '0.5';
     customMbInput.max = '500';
-    customMbInput.step = '1';
+    customMbInput.step = '0.5';
     customMbInput.value = String(state.customMb);
     customMbInput.style.width = '110px';
     customMbInput.addEventListener('input', () => {
-      state.customMb = Math.max(1, Number(customMbInput.value) || 50);
+      state.customMb = Math.max(0.5, Number(customMbInput.value) || 50);
       refreshEstimate();
     });
     const customMbUnit = document.createElement('span');
     customMbUnit.className = 'hint';
-    customMbUnit.textContent = 'MB maximum file size';
+    customMbUnit.textContent = 'mb maximum file size';
     customMbWrap.appendChild(customMbInput);
     customMbWrap.appendChild(customMbUnit);
 
     const capSec = addChipGroup(
-      'File Size Limit',
+      'File size limit',
       [
         { label: 'No limit', value: 'none' as const },
-        { label: '< 8 MB', value: '8' as const },
-        { label: '< 10 MB', value: '10' as const },
-        { label: '< 25 MB', value: '25' as const },
-        { label: '< 50 MB', value: '50' as const },
+        { label: '< 8 mb', value: '8' as const },
+        { label: '< 10 mb', value: '10' as const },
+        { label: '< 25 mb', value: '25' as const },
+        { label: '< 50 mb', value: '50' as const },
         { label: 'Custom', value: 'custom' as const },
       ],
       state.sizeCapMode,
@@ -716,13 +839,12 @@ export class CustomGifModal {
     );
     capSec.appendChild(customMbWrap);
 
-    // Filename input
     const fileSec = document.createElement('div');
     fileSec.className = 'section';
     const fileHead = document.createElement('div');
     fileHead.className = 'section-head';
     const fileLbl = document.createElement('label');
-    fileLbl.textContent = 'Output Filename';
+    fileLbl.textContent = 'Output filename';
     fileHead.appendChild(fileLbl);
     fileSec.appendChild(fileHead);
     const fileInput = document.createElement('input');
@@ -735,11 +857,9 @@ export class CustomGifModal {
     fileSec.appendChild(fileInput);
     modal.appendChild(fileSec);
 
-    // Estimate bar
     modal.appendChild(estimateBar);
     refreshEstimate();
 
-    // Footer buttons
     const footer = document.createElement('div');
     footer.className = 'footer';
 
@@ -752,7 +872,7 @@ export class CustomGifModal {
     const convertBtn = document.createElement('button');
     convertBtn.type = 'button';
     convertBtn.className = 'btn-primary';
-    convertBtn.textContent = 'Convert & Save GIF';
+    convertBtn.textContent = 'Convert & save gif';
     convertBtn.addEventListener('click', () => {
       const opts: GifConversionOptions = {
         fps: state.fps,

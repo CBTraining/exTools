@@ -1,5 +1,6 @@
-// Pure-Node PNG icon generator (no external native deps needed)
-// Draws a crisp rounded indigo-violet tile with a stylized cursor/sparkle + play-to-GIF motif
+// Minimal pure-Node PNG icon generator:
+// Crisp semi-transparent-feel dark obsidian rounded tile with a hairline border
+// and a clean lime-green (#a3e635) -> teal (#2dd4bf) gradient emblem (no shadows)
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -35,8 +36,8 @@ function encodePNG(width, height, rgba) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -66,6 +67,15 @@ function sdRoundedBox(px, py, bx, by, r) {
   );
 }
 
+function sdSegment(px, py, ax, ay, bx, by) {
+  const pax = px - ax;
+  const pay = py - ay;
+  const bax = bx - ax;
+  const bay = by - ay;
+  const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / (bax * bax + bay * bay)));
+  return Math.hypot(pax - bax * h, pay - bay * h);
+}
+
 function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
   const v0x = cx - ax;
   const v0y = cy - ay;
@@ -86,93 +96,56 @@ function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
 
 function renderIcon(size) {
   const rgba = Buffer.alloc(size * size * 4);
-  const aa = 1.2 / size;
+  const aa = 1.35 / size;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      // Normalized coordinates in [-1, 1]
       const nx = ((x + 0.5) / size) * 2 - 1;
       const ny = ((y + 0.5) / size) * 2 - 1;
 
-      const dTile = sdRoundedBox(nx, ny, 0.9, 0.9, 0.36);
+      const dTile = sdRoundedBox(nx, ny, 0.9, 0.9, 0.34);
       const tileAlpha = Math.max(0, Math.min(1, 0.5 - dTile / (aa * 2)));
-
       if (tileAlpha <= 0) continue;
 
-      // Diagonal rich indigo -> electric violet -> cyan highlight gradient
-      const t = (nx + ny + 2) / 4;
-      let r = 79 + (139 - 79) * t;
-      let g = 70 + (92 - 70) * t;
-      let b = 229 + (246 - 229) * t;
+      // Minimal deep black tile
+      let r = 10;
+      let g = 12;
+      let b = 14;
 
-      // Subtle inner sheen near top-left
-      const glow = Math.max(0, 1 - Math.hypot(nx + 0.45, ny + 0.45) * 0.85);
-      r = Math.min(255, r + glow * 40);
-      g = Math.min(255, g + glow * 55);
-      b = Math.min(255, b + glow * 35);
+      // Crisp hairline border tinted subtly with lime->teal gradient
+      const tGrad = Math.max(0, Math.min(1, (nx + ny + 1.6) / 3.2));
+      const gradR = 163 + (45 - 163) * tGrad;  // #a3e635 -> #2dd4bf
+      const gradG = 230 + (212 - 230) * tGrad;
+      const gradB = 53 + (191 - 53) * tGrad;
 
-      // Subtle border ring
-      const dBorder = Math.abs(dTile + 0.045) - 0.025;
-      if (dBorder < 0) {
-        r = Math.min(255, r + 28);
-        g = Math.min(255, g + 28);
-        b = Math.min(255, b + 35);
+      const borderWidth = size <= 16 ? 0.08 : 0.045;
+      const dBorder = Math.abs(dTile + borderWidth) - borderWidth * 0.7;
+      const borderMask = Math.max(0, Math.min(1, 0.5 - dBorder / (aa * 2)));
+      if (borderMask > 0) {
+        const ba = borderMask * 0.45;
+        r = r * (1 - ba) + gradR * ba;
+        g = g * (1 - ba) + gradG * ba;
+        b = b * (1 - ba) + gradB * ba;
       }
 
-      // Stylized white right-click menu card + play/sparkle glyph
-      // Outer menu card (left-center)
-      const dCard = sdRoundedBox(nx + 0.05, ny + 0.02, 0.48, 0.44, 0.14);
-      const cardMask = Math.max(0, Math.min(1, 0.5 - dCard / (aa * 2)));
-      if (cardMask > 0) {
-        // Semi-transparent white glass card
-        const a = cardMask * 0.2;
-        r = r * (1 - a) + 255 * a;
-        g = g * (1 - a) + 255 * a;
-        b = b * (1 - a) + 255 * a;
-      }
-
-      // Crisp white play triangle (video -> GIF emblem) centered slightly left
-      const inPlay = pointInTriangle(
-        nx,
-        ny,
-        -0.30,
-        -0.30,
-        -0.30,
-        0.30,
-        0.24,
-        0.0
+      // Minimal lime-green -> teal cursor / sparkle + play-frame glyph
+      const inPlay = pointInTriangle(nx, ny, -0.34, -0.32, -0.34, 0.32, 0.28, 0.0);
+      const dSparkV = sdSegment(nx, ny, 0.42, -0.46, 0.42, -0.22) - 0.055;
+      const dSparkH = sdSegment(nx, ny, 0.30, -0.34, 0.54, -0.34) - 0.055;
+      const sparkMask = Math.max(
+        0,
+        Math.min(1, 0.5 - Math.min(dSparkV, dSparkH) / (aa * 2))
       );
+
       if (inPlay) {
-        r = 255;
-        g = 255;
-        b = 255;
+        r = gradR;
+        g = gradG;
+        b = gradB;
       }
-
-      // Bright cyan-mint sparkle dot at top-right (representing instant action / magic)
-      const dxS = Math.abs(nx - 0.36);
-      const dyS = Math.abs(ny + 0.34);
-      const starDist = Math.pow(dxS, 0.65) + Math.pow(dyS, 0.65);
-      if (starDist < 0.28) {
-        r = 56;
-        g = 239;
-        b = 185;
-      }
-
-      // Small bottom-right accent cursor chevron
-      const inCursor = pointInTriangle(
-        nx,
-        ny,
-        0.16,
-        0.14,
-        0.54,
-        0.30,
-        0.30,
-        0.54
-      );
-      if (inCursor) {
-        r = 248;
-        g = 250;
-        b = 252;
+      if (sparkMask > 0) {
+        r = r * (1 - sparkMask) + gradR * sparkMask;
+        g = g * (1 - sparkMask) + gradG * sparkMask;
+        b = b * (1 - sparkMask) + gradB * sparkMask;
       }
 
       const idx = (y * size + x) * 4;
@@ -190,4 +163,4 @@ for (const size of [16, 32, 48, 128]) {
   const png = renderIcon(size);
   fs.writeFileSync(path.join(iconsDir, `icon${size}.png`), png);
 }
-console.log('Generated extension icons (16, 32, 48, 128).');
+console.log('Generated minimal lime/teal icons (16, 32, 48, 128).');

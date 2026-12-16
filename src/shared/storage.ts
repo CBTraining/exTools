@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     'video-save-gif': true,
     'video-save-gif-capped': true,
     'video-save-gif-custom': true,
+    'image-copy-png': true,
   },
   gifDefaults: {
     fps: 15,
@@ -19,6 +20,10 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     dither: true,
     maxDurationSec: 30,
     sizeCapMb: 50,
+  },
+  imageShelf: {
+    enabled: true,
+    autoDetectNativeCopy: true,
   },
   detectOverlayVideos: true,
 };
@@ -42,12 +47,21 @@ export function sanitizeGifOptions(
   const startTimeSec = clampFloat(raw?.startTimeSec, 0, 36000, 0);
   let endTimeSec: number | undefined;
   if (raw?.endTimeSec !== undefined && Number.isFinite(Number(raw.endTimeSec))) {
-    const clampedEnd = clampFloat(raw.endTimeSec, startTimeSec + 0.1, startTimeSec + 300, startTimeSec + 30);
+    const clampedEnd = clampFloat(
+      raw.endTimeSec,
+      startTimeSec + 0.1,
+      startTimeSec + 300,
+      startTimeSec + 30
+    );
     endTimeSec = clampedEnd;
   }
 
   let maxBytes: number | undefined;
-  if (raw?.maxBytes !== undefined && Number.isFinite(Number(raw.maxBytes)) && Number(raw.maxBytes) > 0) {
+  if (
+    raw?.maxBytes !== undefined &&
+    Number.isFinite(Number(raw.maxBytes)) &&
+    Number(raw.maxBytes) > 0
+  ) {
     maxBytes = clampInt(raw.maxBytes, 10_000, 500 * 1024 * 1024, 50 * 1024 * 1024);
   }
 
@@ -55,7 +69,8 @@ export function sanitizeGifOptions(
     fps: clampInt(raw?.fps, 5, 24, DEFAULT_SETTINGS.gifDefaults.fps),
     maxWidth: clampInt(raw?.maxWidth, 0, 1920, DEFAULT_SETTINGS.gifDefaults.maxWidth),
     maxColors: clampInt(raw?.maxColors, 16, 256, DEFAULT_SETTINGS.gifDefaults.maxColors),
-    dither: typeof raw?.dither === 'boolean' ? raw.dither : DEFAULT_SETTINGS.gifDefaults.dither,
+    dither:
+      typeof raw?.dither === 'boolean' ? raw.dither : DEFAULT_SETTINGS.gifDefaults.dither,
     startTimeSec,
     endTimeSec,
     maxBytes,
@@ -81,6 +96,7 @@ export function mergeSettings(
   }
 
   const rawGif = stored.gifDefaults;
+  const rawShelf = stored.imageShelf;
   return {
     enabledActions,
     gifDefaults: {
@@ -99,6 +115,16 @@ export function mergeSettings(
       ),
       sizeCapMb: clampInt(rawGif?.sizeCapMb, 1, 500, DEFAULT_SETTINGS.gifDefaults.sizeCapMb),
     },
+    imageShelf: {
+      enabled:
+        typeof rawShelf?.enabled === 'boolean'
+          ? rawShelf.enabled
+          : DEFAULT_SETTINGS.imageShelf.enabled,
+      autoDetectNativeCopy:
+        typeof rawShelf?.autoDetectNativeCopy === 'boolean'
+          ? rawShelf.autoDetectNativeCopy
+          : DEFAULT_SETTINGS.imageShelf.autoDetectNativeCopy,
+    },
     detectOverlayVideos:
       typeof stored.detectOverlayVideos === 'boolean'
         ? stored.detectOverlayVideos
@@ -108,7 +134,9 @@ export function mergeSettings(
 
 export async function getSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.sync.get(SETTINGS_STORAGE_KEY);
-  return mergeSettings(result[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined);
+  return mergeSettings(
+    result[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined
+  );
 }
 
 export async function saveSettings(
@@ -123,6 +151,10 @@ export async function saveSettings(
     gifDefaults: {
       ...current.gifDefaults,
       ...(patch.gifDefaults ?? {}),
+    },
+    imageShelf: {
+      ...current.imageShelf,
+      ...(patch.imageShelf ?? {}),
     },
     detectOverlayVideos:
       patch.detectOverlayVideos ?? current.detectOverlayVideos,
@@ -171,18 +203,18 @@ export async function addRecentJob(record: RecentJobRecord): Promise<void> {
 }
 
 export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 b';
+  if (bytes < 1024) return `${Math.round(bytes)} b`;
   const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  if (kb < 1024) return `${kb.toFixed(1)} kb`;
   const mb = kb / 1024;
-  return `${mb.toFixed(2)} MB`;
+  return `${mb.toFixed(2)} mb`;
 }
 
 /**
  * Strips path separators, traversal sequences, control chars, and Windows reserved names.
  */
-export function sanitizeFilename(raw: string, fallback = 'video'): string {
+export function sanitizeFilename(raw: string, fallback = 'file'): string {
   let cleaned = String(raw || '')
     .replace(/[<>:"/\\|?*\u0000-\u001F\u007F]/g, '_')
     .replace(/\.\.+/g, '_')
@@ -197,37 +229,48 @@ export function sanitizeFilename(raw: string, fallback = 'video'): string {
   return cleaned;
 }
 
-/**
- * Produces a strictly flat, safe `.gif` filename suitable for `chrome.downloads.download`.
- */
 export function sanitizeGifFilename(raw: string, fallback = 'clip'): string {
   const withoutExt = String(raw || '').replace(/\.gif$/i, '');
   const base = sanitizeFilename(withoutExt, fallback);
   return `${base}.gif`;
 }
 
-export function deriveGifFilename(srcUrl?: string, pageUrl?: string): string {
+export function sanitizePngFilename(raw: string, fallback = 'image'): string {
+  const withoutExt = String(raw || '').replace(/\.(png|jpe?g|webp|avif|gif|bmp|svg)$/i, '');
+  const base = sanitizeFilename(withoutExt, fallback);
+  return `${base}.png`;
+}
+
+function deriveMediaStem(srcUrl?: string, pageUrl?: string, fallback = 'clip'): string {
   const candidates = [srcUrl, pageUrl].filter(Boolean) as string[];
   for (const candidate of candidates) {
     try {
       const url = new URL(candidate);
-      if (url.protocol === 'blob:') continue;
+      if (url.protocol === 'blob:' || url.protocol === 'data:') continue;
       const segments = url.pathname.split('/').filter(Boolean);
       const last = segments[segments.length - 1];
       if (last) {
         const stem = decodeURIComponent(last).replace(/\.[a-z0-9]{1,6}$/i, '');
         const clean = sanitizeFilename(stem, '');
-        if (clean && clean.length >= 2 && !/^(index|watch|embed|video|media)$/i.test(clean)) {
-          return `${clean}.gif`;
+        if (clean && clean.length >= 2 && !/^(index|watch|embed|video|media|image|img)$/i.test(clean)) {
+          return clean;
         }
       }
       const host = url.hostname.replace(/^www\./, '').split('.')[0];
       if (host) {
-        return `${sanitizeFilename(host, 'clip')}_${Date.now().toString(36)}.gif`;
+        return `${sanitizeFilename(host, fallback)}_${Date.now().toString(36)}`;
       }
     } catch {
       // Ignore malformed URLs
     }
   }
-  return `clip_${Date.now().toString(36)}.gif`;
+  return `${fallback}_${Date.now().toString(36)}`;
+}
+
+export function deriveGifFilename(srcUrl?: string, pageUrl?: string): string {
+  return `${deriveMediaStem(srcUrl, pageUrl, 'clip')}.gif`;
+}
+
+export function derivePngFilename(srcUrl?: string, pageUrl?: string): string {
+  return `${deriveMediaStem(srcUrl, pageUrl, 'image')}.png`;
 }

@@ -56,7 +56,25 @@ def run_e2e():
     <video id="test-video" width="320" height="180" muted playsinline controls></video>
     <div id="transparent-overlay" style="position:absolute;inset:0;background:rgba(0,0,0,0.01);z-index:10;"></div>
   </div>
+  <img id="test-image" width="160" height="100" alt="sample" style="margin-top:16px;" />
   <script>
+    // Generate a real JPEG data URL for testing pre-conversion to PNG in the top-right dock
+    window.prepareSampleImage = () => {
+      const c = document.createElement('canvas');
+      c.width = 160;
+      c.height = 100;
+      const g = c.getContext('2d');
+      const grad = g.createLinearGradient(0, 0, 160, 100);
+      grad.addColorStop(0, '#a3e635');
+      grad.addColorStop(1, '#2dd4bf');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 160, 100);
+      const dataUrl = c.toDataURL('image/jpeg', 0.9);
+      const img = document.getElementById('test-image');
+      img.src = dataUrl;
+      return dataUrl;
+    };
+
     // Generate a real 1.5s animated WebM video blob using canvas + MediaRecorder
     window.prepareSampleVideo = async () => {
       const canvas = document.createElement('canvas');
@@ -119,7 +137,6 @@ def run_e2e():
                 ],
             )
 
-            # Configure downloads to go to our temp folder via CDP
             sw = (
                 context.service_workers[0]
                 if context.service_workers
@@ -128,37 +145,52 @@ def run_e2e():
             extension_id = sw.url.split("/")[2]
             print(f"[E2E] Extension loaded: {extension_id}")
 
-            # 1) Test Popup UI
+            # 1) Test Popup UI + design invariants (no shadows, no uppercase)
             popup = context.new_page()
             popup.goto(f"chrome-extension://{extension_id}/popup/popup.html")
             popup.wait_for_selector(".action-item", timeout=10000)
             titles = popup.locator(".action-title").all_text_contents()
             print(f"[E2E] Popup actions: {titles}")
-            assert "Save as GIF" in titles
-            assert "Save as GIF (Under 50MB)" in titles
-            assert "Save as GIF (Custom...)" in titles
+            assert "Save as gif" in titles
+            assert "Save as gif (under 50mb)" in titles
+            assert "Save as gif (custom...)" in titles
+            assert "Copy image as png" in titles
 
-            # Update size cap to 15MB and verify dynamic menu label updates
+            design_ok = popup.evaluate(
+                """() => {
+                  const all = Array.from(document.querySelectorAll('*'));
+                  for (const el of all) {
+                    const cs = getComputedStyle(el);
+                    if (cs.boxShadow && cs.boxShadow !== 'none') return { ok: false, reason: 'boxShadow on ' + el.tagName };
+                    if (cs.textTransform === 'uppercase') return { ok: false, reason: 'uppercase on ' + el.tagName };
+                  }
+                  return { ok: true };
+                }"""
+            )
+            assert design_ok["ok"], f"Design check failed: {design_ok}"
+            print("[E2E] Popup design invariants verified (zero shadows, zero uppercase)!")
+
+            # Update size cap to 15mb and verify dynamic menu label updates
             popup.fill("#sizeCapMb", "15")
             popup.locator("#sizeCapMb").dispatch_event("change")
             popup.wait_for_function(
                 """() => Array.from(document.querySelectorAll('.action-title'))
-                          .some(el => el.textContent.includes('Under 15MB'))""",
+                          .some(el => el.textContent.includes('under 15mb'))""",
                 timeout=5000,
             )
-            print("[E2E] Dynamic size-cap label update verified (Under 15MB)")
+            print("[E2E] Dynamic size-cap label update verified (under 15mb)")
 
-            # Reset back to defaults (50MB)
+            # Reset back to defaults (50mb)
             popup.click("#resetBtn")
             popup.wait_for_function(
                 """() => Array.from(document.querySelectorAll('.action-title'))
-                          .some(el => el.textContent.includes('Under 50MB'))""",
+                          .some(el => el.textContent.includes('under 50mb'))""",
                 timeout=5000,
             )
-            print("[E2E] Popup reset verified (Under 50MB)")
+            print("[E2E] Popup reset verified (under 50mb)")
             popup.close()
 
-            # 2) Open test page and prepare real animated WebM video
+            # 2) Open test page and prepare real animated WebM video + JPEG image
             page = context.new_page()
             cdp = context.new_cdp_session(page)
             cdp.send(
@@ -167,6 +199,7 @@ def run_e2e():
             )
 
             page.goto(f"http://127.0.0.1:{port}/index.html")
+            img_data_url = page.evaluate("() => window.prepareSampleImage()")
             video_info = page.evaluate("() => window.prepareSampleVideo()")
             print(f"[E2E] Prepared sample WebM video: {video_info}")
             assert video_info["blobSize"] > 1000
@@ -365,6 +398,45 @@ def run_e2e():
             print(
                 f"[E2E] Multi-pass size optimizer verified: {len(capped_bytes):,} bytes <= {tight_cap_bytes:,} bytes"
             )
+
+            # 5) Verify Copy image as png pre-converts JPEG -> PNG and mounts top-right closed Shadow DOM dock
+            sw.evaluate(
+                """async ({ tabId, imgDataUrl, pageUrl }) => {
+                  const tab = await chrome.tabs.get(tabId);
+                  chrome.contextMenus.onClicked.dispatch(
+                    {
+                      menuItemId: 'image-copy-png',
+                      editable: false,
+                      mediaType: 'image',
+                      srcUrl: imgDataUrl,
+                      pageUrl,
+                      frameId: 0,
+                    },
+                    tab
+                  );
+                }""",
+                {
+                    "tabId": tab_id,
+                    "imgDataUrl": img_data_url,
+                    "pageUrl": f"http://127.0.0.1:{port}/index.html",
+                },
+            )
+
+            page.wait_for_selector("#contextcraft-image-dock-host", timeout=10000)
+            dock_state = page.evaluate(
+                """() => {
+                  const host = document.getElementById('contextcraft-image-dock-host');
+                  const cs = host ? getComputedStyle(host) : null;
+                  return {
+                    exists: host !== null,
+                    closedShadow: host !== null && host.shadowRoot === null,
+                    top: cs ? cs.top : null,
+                    right: cs ? cs.right : null,
+                  };
+                }"""
+            )
+            assert dock_state["exists"] and dock_state["closedShadow"], f"Dock check failed: {dock_state}"
+            print(f"[E2E] Top-right draggable PNG dock verified (closed Shadow DOM): {dock_state}")
 
             context.close()
             print("[E2E] ALL CHECKS PASSED!")

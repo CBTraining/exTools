@@ -9,8 +9,15 @@ const TOAST_STYLES = `
     right: 20px;
     bottom: 20px;
     z-index: 2147483647;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    font-family: "Inter", "SF Pro Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     pointer-events: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+    font-family: inherit;
+    box-shadow: none !important;
   }
 
   .stack {
@@ -22,22 +29,27 @@ const TOAST_STYLES = `
 
   .toast {
     pointer-events: auto;
-    width: 336px;
-    background: rgba(15, 17, 26, 0.94);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    color: #f8fafc;
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    border-radius: 14px;
-    padding: 13px 15px;
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-    animation: cc-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    width: 328px;
+    background: rgba(8, 10, 12, 0.8);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 13px;
+    padding: 12px 14px;
+    animation: cc-toast-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
   }
 
-  @keyframes cc-slide-in {
+  .toast.closing {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+
+  @keyframes cc-toast-in {
     from {
       opacity: 0;
-      transform: translateY(12px) scale(0.97);
+      transform: translateY(10px) scale(0.97);
     }
     to {
       opacity: 1;
@@ -51,7 +63,7 @@ const TOAST_STYLES = `
     gap: 10px;
   }
 
-  .badge {
+  .icon-wrap {
     width: 26px;
     height: 26px;
     border-radius: 8px;
@@ -59,35 +71,32 @@ const TOAST_STYLES = `
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background: linear-gradient(135deg, #6366f1, #8b5cf6);
-    color: #fff;
-    font-weight: 700;
-    font-size: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
   }
 
-  .badge.done {
-    background: linear-gradient(135deg, #10b981, #059669);
+  .icon-wrap svg {
+    width: 15px;
+    height: 15px;
+    display: block;
   }
 
-  .badge.error {
-    background: linear-gradient(135deg, #ef4444, #dc2626);
-  }
-
-  .badge.cancelled {
-    background: rgba(100, 116, 139, 0.55);
-  }
-
-  .spinner {
-    width: 14px;
-    height: 14px;
-    border: 2px solid rgba(255, 255, 255, 0.3);
-    border-top-color: #ffffff;
-    border-radius: 50%;
-    animation: cc-spin 0.75s linear infinite;
+  .spinner-svg {
+    animation: cc-spin 0.9s linear infinite;
   }
 
   @keyframes cc-spin {
     to { transform: rotate(360deg); }
+  }
+
+  .check-path {
+    stroke-dasharray: 24;
+    stroke-dashoffset: 24;
+    animation: cc-draw-check 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes cc-draw-check {
+    to { stroke-dashoffset: 0; }
   }
 
   .title-wrap {
@@ -96,48 +105,55 @@ const TOAST_STYLES = `
   }
 
   .brand {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #a5b4fc;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
     margin-bottom: 1px;
   }
 
   .label {
     font-size: 13px;
-    font-weight: 600;
-    color: #f8fafc;
+    font-weight: 550;
+    color: #ffffff;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .action-btn {
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    background: rgba(255, 255, 255, 0.06);
-    color: #cbd5e1;
-    font-size: 11px;
-    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 11.5px;
+    font-weight: 500;
     padding: 4px 9px;
     border-radius: 7px;
     cursor: pointer;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
     flex-shrink: 0;
   }
 
   .action-btn:hover {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(163, 230, 53, 0.45);
     color: #ffffff;
-    border-color: rgba(148, 163, 184, 0.45);
+  }
+
+  .action-btn:active {
+    transform: scale(0.96);
   }
 
   .detail {
     margin-top: 7px;
     font-size: 11.5px;
-    color: #94a3b8;
+    color: rgba(255, 255, 255, 0.62);
     line-height: 1.35;
     word-break: break-word;
+    font-variant-numeric: tabular-nums;
   }
 
   .detail.error-text {
@@ -147,38 +163,127 @@ const TOAST_STYLES = `
   .progress-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
     margin-top: 9px;
   }
 
   .track {
     flex: 1;
-    height: 6px;
+    height: 5px;
     border-radius: 999px;
-    background: rgba(148, 163, 184, 0.2);
+    background: rgba(255, 255, 255, 0.12);
     overflow: hidden;
   }
 
   .fill {
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, #6366f1, #a855f7, #38efba);
-    transition: width 0.2s ease-out;
+    background: linear-gradient(90deg, #a3e635 0%, #2dd4bf 50%, #a855f7 100%);
+    background-size: 180% 100%;
+    transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    animation: cc-bar-flow 2.2s linear infinite;
   }
 
   .fill.done {
-    background: linear-gradient(90deg, #10b981, #34d399);
+    animation: none;
+    background-size: 100% 100%;
+  }
+
+  @keyframes cc-bar-flow {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 180% 50%; }
   }
 
   .pct {
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    color: #cbd5e1;
+    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
     min-width: 32px;
     text-align: right;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
 `;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createGradientSvg(kind: 'spinner' | 'done' | 'error' | 'cancelled'): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('fill', 'none');
+
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const grad = document.createElementNS(SVG_NS, 'linearGradient');
+  const gradId = `cc-tg-${kind}`;
+  grad.setAttribute('id', gradId);
+  grad.setAttribute('x1', '0%');
+  grad.setAttribute('y1', '0%');
+  grad.setAttribute('x2', '100%');
+  grad.setAttribute('y2', '100%');
+
+  const s1 = document.createElementNS(SVG_NS, 'stop');
+  s1.setAttribute('offset', '0%');
+  s1.setAttribute('stop-color', kind === 'error' ? '#f87171' : '#a3e635');
+  const s2 = document.createElementNS(SVG_NS, 'stop');
+  s2.setAttribute('offset', '100%');
+  s2.setAttribute('stop-color', kind === 'error' ? '#fb7185' : '#2dd4bf');
+  grad.appendChild(s1);
+  grad.appendChild(s2);
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  if (kind === 'spinner') {
+    svg.setAttribute('class', 'spinner-svg');
+    const bg = document.createElementNS(SVG_NS, 'circle');
+    bg.setAttribute('cx', '10');
+    bg.setAttribute('cy', '10');
+    bg.setAttribute('r', '7');
+    bg.setAttribute('stroke', 'rgba(255,255,255,0.16)');
+    bg.setAttribute('stroke-width', '2');
+    svg.appendChild(bg);
+
+    const arc = document.createElementNS(SVG_NS, 'path');
+    arc.setAttribute('d', 'M10 3a7 7 0 0 1 7 7');
+    arc.setAttribute('stroke', `url(#${gradId})`);
+    arc.setAttribute('stroke-width', '2.2');
+    arc.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(arc);
+  } else if (kind === 'done') {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('class', 'check-path');
+    path.setAttribute('d', 'M4.5 10.5L8.2 14.2L15.5 6.5');
+    path.setAttribute('stroke', `url(#${gradId})`);
+    path.setAttribute('stroke-width', '2.2');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+  } else if (kind === 'error') {
+    const line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('d', 'M10 5.5v5.5M10 14.2v.4');
+    line.setAttribute('stroke', `url(#${gradId})`);
+    line.setAttribute('stroke-width', '2.2');
+    line.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(line);
+  } else {
+    const cross = document.createElementNS(SVG_NS, 'path');
+    cross.setAttribute('d', 'M6.5 6.5l7 7M13.5 6.5l-7 7');
+    cross.setAttribute('stroke', 'rgba(255,255,255,0.65)');
+    cross.setAttribute('stroke-width', '2');
+    cross.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(cross);
+  }
+
+  return svg;
+}
 
 export class ToastManager {
   private shadowRoot: ShadowRoot | null = null;
@@ -237,32 +342,27 @@ export class ToastManager {
     const isCancelled = update.phase === 'cancelled';
     const isTerminal = isDone || isError || isCancelled;
 
+    toast.classList.remove('closing');
     toast.textContent = '';
 
     const header = document.createElement('div');
     header.className = 'header';
 
-    const badge = document.createElement('div');
-    badge.className = `badge ${isDone ? 'done' : isError ? 'error' : isCancelled ? 'cancelled' : ''}`;
-    if (isDone) {
-      badge.textContent = '✓';
-    } else if (isError) {
-      badge.textContent = '!';
-    } else if (isCancelled) {
-      badge.textContent = '×';
-    } else {
-      const spinner = document.createElement('div');
-      spinner.className = 'spinner';
-      badge.appendChild(spinner);
-    }
-    header.appendChild(badge);
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'icon-wrap';
+    iconWrap.appendChild(
+      createGradientSvg(
+        isDone ? 'done' : isError ? 'error' : isCancelled ? 'cancelled' : 'spinner'
+      )
+    );
+    header.appendChild(iconWrap);
 
     const titleWrap = document.createElement('div');
     titleWrap.className = 'title-wrap';
 
     const brand = document.createElement('div');
     brand.className = 'brand';
-    brand.textContent = 'ContextCraft · GIF';
+    brand.textContent = 'ContextCraft · gif';
     titleWrap.appendChild(brand);
 
     const label = document.createElement('div');
@@ -318,7 +418,7 @@ export class ToastManager {
     }
 
     if (isTerminal) {
-      const timeoutMs = isError ? 9000 : isDone ? 5500 : 2500;
+      const timeoutMs = isError ? 8500 : isDone ? 5000 : 2200;
       const timer = window.setTimeout(() => this.dismiss(update.jobId), timeoutMs);
       this.dismissTimers.set(update.jobId, timer);
     }
@@ -332,14 +432,17 @@ export class ToastManager {
     }
     const toast = this.toastEls.get(jobId);
     if (toast) {
-      toast.remove();
-      this.toastEls.delete(jobId);
-    }
-    if (this.toastEls.size === 0 && this.shadowRoot) {
-      const host = document.getElementById(HOST_ID);
-      if (host) host.remove();
-      this.shadowRoot = null;
-      this.stackEl = null;
+      toast.classList.add('closing');
+      window.setTimeout(() => {
+        toast.remove();
+        this.toastEls.delete(jobId);
+        if (this.toastEls.size === 0 && this.shadowRoot) {
+          const host = document.getElementById(HOST_ID);
+          if (host) host.remove();
+          this.shadowRoot = null;
+          this.stackEl = null;
+        }
+      }, 190);
     }
   }
 }

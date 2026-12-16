@@ -7,6 +7,8 @@ const recentListEl = document.getElementById('recentList') as HTMLDivElement;
 const saveStatusEl = document.getElementById('saveStatus') as HTMLSpanElement;
 const resetBtn = document.getElementById('resetBtn') as HTMLButtonElement;
 
+const imageShelfEnabledEl = document.getElementById('imageShelfEnabled') as HTMLInputElement;
+const autoDetectNativeCopyEl = document.getElementById('autoDetectNativeCopy') as HTMLInputElement;
 const sizeCapMbEl = document.getElementById('sizeCapMb') as HTMLInputElement;
 const defaultFpsEl = document.getElementById('defaultFps') as HTMLSelectElement;
 const defaultMaxWidthEl = document.getElementById('defaultMaxWidth') as HTMLSelectElement;
@@ -17,6 +19,7 @@ const detectOverlayVideosEl = document.getElementById('detectOverlayVideos') as 
 
 let currentSettings: ExtensionSettings | null = null;
 let statusTimer: number | null = null;
+let resetting = false;
 
 function flashStatus(text: string): void {
   saveStatusEl.textContent = text;
@@ -76,6 +79,8 @@ function renderActions(actions: ActionDescriptor[], settings: ExtensionSettings)
 }
 
 function renderSettingsControls(settings: ExtensionSettings): void {
+  imageShelfEnabledEl.checked = settings.imageShelf.enabled;
+  autoDetectNativeCopyEl.checked = settings.imageShelf.autoDetectNativeCopy;
   sizeCapMbEl.value = String(settings.gifDefaults.sizeCapMb);
   defaultFpsEl.value = String(settings.gifDefaults.fps);
   defaultMaxWidthEl.value = String(settings.gifDefaults.maxWidth);
@@ -90,7 +95,7 @@ function renderRecentJobs(jobs: RecentJobRecord[]): void {
   if (jobs.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-note';
-    empty.textContent = 'Right-click any video on a webpage to convert it to a GIF.';
+    empty.textContent = 'Right-click any video on a webpage to convert it to a gif.';
     recentListEl.appendChild(empty);
     return;
   }
@@ -109,7 +114,7 @@ function renderRecentJobs(jobs: RecentJobRecord[]): void {
 
     const meta = document.createElement('div');
     meta.className = 'recent-meta';
-    const capText = job.cappedToMb ? ` · <${job.cappedToMb}MB` : '';
+    const capText = job.cappedToMb ? ` · <${job.cappedToMb}mb` : '';
     meta.textContent = `${job.width}×${job.height} · ${job.fps} fps · ${job.frames}f${capText}`;
 
     left.appendChild(name);
@@ -139,10 +144,8 @@ async function updateSettings(patch: Partial<ExtensionSettings>): Promise<void> 
   flashStatus('Saved');
 }
 
-let resetting = false;
-
 function bindEvents(): void {
-  const syncGifDefaults = () => {
+  const syncAllSettings = () => {
     if (!currentSettings || resetting) return;
     const cap = Math.max(1, Math.min(500, Math.round(Number(sizeCapMbEl.value) || 50)));
     void updateSettings({
@@ -155,17 +158,23 @@ function bindEvents(): void {
         maxDurationSec: Number(defaultMaxDurationEl.value),
         dither: defaultDitherEl.checked,
       },
+      imageShelf: {
+        enabled: imageShelfEnabledEl.checked,
+        autoDetectNativeCopy: autoDetectNativeCopyEl.checked,
+      },
       detectOverlayVideos: detectOverlayVideosEl.checked,
     });
   };
 
-  sizeCapMbEl.addEventListener('change', syncGifDefaults);
-  defaultFpsEl.addEventListener('change', syncGifDefaults);
-  defaultMaxWidthEl.addEventListener('change', syncGifDefaults);
-  defaultMaxColorsEl.addEventListener('change', syncGifDefaults);
-  defaultMaxDurationEl.addEventListener('change', syncGifDefaults);
-  defaultDitherEl.addEventListener('change', syncGifDefaults);
-  detectOverlayVideosEl.addEventListener('change', syncGifDefaults);
+  imageShelfEnabledEl.addEventListener('change', syncAllSettings);
+  autoDetectNativeCopyEl.addEventListener('change', syncAllSettings);
+  sizeCapMbEl.addEventListener('change', syncAllSettings);
+  defaultFpsEl.addEventListener('change', syncAllSettings);
+  defaultMaxWidthEl.addEventListener('change', syncAllSettings);
+  defaultMaxColorsEl.addEventListener('change', syncAllSettings);
+  defaultMaxDurationEl.addEventListener('change', syncAllSettings);
+  defaultDitherEl.addEventListener('change', syncAllSettings);
+  detectOverlayVideosEl.addEventListener('change', syncAllSettings);
 
   resetBtn.addEventListener('mousedown', () => {
     resetting = true;
