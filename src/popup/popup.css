@@ -8,10 +8,10 @@
 
 :root {
   --font-sans: "Quicksand", system-ui, -apple-system, sans-serif;
-  --bg-surface: rgba(8, 10, 12, 0.92);
-  --bg-card: rgba(255, 255, 255, 0.04);
+  --bg-surface: rgba(0, 0, 0, 0.9);
+  --bg-card: rgba(255, 255, 255, 0.045);
   --bg-row: rgba(255, 255, 255, 0.035);
-  --border-subtle: rgba(255, 255, 255, 0.1);
+  --border-subtle: rgba(255, 255, 255, 0.11);
   --border-hover: rgba(163, 230, 53, 0.42);
   --text-primary: #ffffff;
   --text-muted: rgba(255, 255, 255, 0.62);
@@ -28,7 +28,7 @@
 body {
   margin: 0;
   width: 372px;
-  background: #080a0c;
+  background: #000000;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
@@ -56,13 +56,6 @@ body {
   }
 }
 
-.gradient-text {
-  background: var(--grad-accent);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
 .header {
   display: flex;
   align-items: center;
@@ -88,6 +81,7 @@ body {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.015em;
+  color: var(--text-primary);
 }
 
 .tagline {
@@ -140,11 +134,25 @@ body {
   margin-bottom: 10px;
 }
 
+.section-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.section-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
+}
+
 .card h2 {
   margin: 0;
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
 
 .badge-pill {

@@ -48,7 +48,7 @@ const MODAL_STYLES = `
     max-width: 448px;
     max-height: 92vh;
     overflow-y: auto;
-    background: rgba(8, 10, 12, 0.86);
+    background: rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
     color: #ffffff;
@@ -67,13 +67,6 @@ const MODAL_STYLES = `
       opacity: 1;
       transform: translateY(0) scale(1);
     }
-  }
-
-  .gradient-text {
-    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
   }
 
   .top-bar {
@@ -111,6 +104,7 @@ const MODAL_STYLES = `
     font-size: 15px;
     font-weight: 650;
     letter-spacing: -0.015em;
+    color: #ffffff;
   }
 
   .subtitle {
@@ -522,7 +516,6 @@ export class CustomGifModal {
 
     const headingWrap = document.createElement('div');
     const h2 = document.createElement('h2');
-    h2.className = 'gradient-text';
     h2.textContent = 'Save as gif (custom)';
     const subtitle = document.createElement('div');
     subtitle.className = 'subtitle';
@@ -553,7 +546,7 @@ export class CustomGifModal {
       previewCard.appendChild(img);
     } else {
       const ph = document.createElement('div');
-      ph.className = 'thumb-placeholder gradient-text';
+      ph.className = 'thumb-placeholder';
       ph.textContent = 'video';
       previewCard.appendChild(ph);
     }

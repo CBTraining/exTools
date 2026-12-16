@@ -25,7 +25,7 @@ const DOCK_STYLES = `
   .card {
     pointer-events: auto;
     width: 224px;
-    background: rgba(8, 10, 12, 0.82);
+    background: rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     color: #ffffff;
@@ -108,10 +108,7 @@ const DOCK_STYLES = `
     font-size: 11.5px;
     font-weight: 600;
     letter-spacing: -0.01em;
-    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
+    color: #ffffff;
     white-space: nowrap;
   }
 
@@ -183,7 +180,7 @@ const DOCK_STYLES = `
     transform: translateX(-50%);
     padding: 2px 8px;
     border-radius: 999px;
-    background: rgba(8, 10, 12, 0.84);
+    background: rgba(0, 0, 0, 0.9);
     border: 1px solid rgba(255, 255, 255, 0.14);
     font-size: 10.5px;
     font-weight: 500;

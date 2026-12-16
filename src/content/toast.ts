@@ -31,7 +31,7 @@ const TOAST_STYLES = `
   .toast {
     pointer-events: auto;
     width: 328px;
-    background: rgba(8, 10, 12, 0.8);
+    background: rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     color: #ffffff;
@@ -109,10 +109,7 @@ const TOAST_STYLES = `
     font-size: 11px;
     font-weight: 600;
     letter-spacing: -0.01em;
-    background: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
+    color: rgba(255, 255, 255, 0.72);
     margin-bottom: 1px;
   }
 
