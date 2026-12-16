@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-End-to-end verification of the ContextCraft Chrome extension in real Chromium/Chrome.
+End-to-end verification of the exTools Chrome extension in real Chromium/Chrome.
 Loads the unpacked MV3 extension from ./dist, verifies:
   1. Service worker startup & context menu registration
   2. Popup UI action list, dynamic size-cap label update, and reset
   3. Overlay-covered <video> right-click detection
   4. Real WebM video -> GIF89a conversion via offscreen document + download
   5. Custom GIF Shadow DOM modal + tight size-cap multi-pass compression
+  6. Top-right draggable PNG image shelf
 """
 
 import http.server
@@ -41,15 +42,15 @@ def start_test_server(directory: Path):
 def run_e2e():
     assert (DIST_DIR / "manifest.json").exists(), "Run `npm run build` before e2e tests."
 
-    user_data_dir = Path(tempfile.mkdtemp(prefix="contextcraft_profile_"))
-    download_dir = Path(tempfile.mkdtemp(prefix="contextcraft_downloads_"))
-    site_dir = Path(tempfile.mkdtemp(prefix="contextcraft_site_"))
+    user_data_dir = Path(tempfile.mkdtemp(prefix="extools_profile_"))
+    download_dir = Path(tempfile.mkdtemp(prefix="extools_downloads_"))
+    site_dir = Path(tempfile.mkdtemp(prefix="extools_site_"))
 
     # Simple page with both a direct <video> and an overlay-covered <video>
     (site_dir / "index.html").write_text(
         """<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>ContextCraft E2E Test Page</title></head>
+<head><meta charset="utf-8"><title>exTools E2E Test Page</title></head>
 <body style="background:#111;color:#fff;font-family:sans-serif;padding:24px;">
   <h1>Video Test Page</h1>
   <div id="player-wrap" style="position:relative;width:320px;height:180px;">
@@ -255,10 +256,10 @@ def run_e2e():
             )
 
             # Verify Shadow DOM Custom Modal appeared AND is strictly closed to webpage JS!
-            page.wait_for_selector("#contextcraft-custom-modal-host", timeout=8000)
+            page.wait_for_selector("#extools-custom-modal-host", timeout=8000)
             shadow_hidden = page.evaluate(
                 """() => {
-                  const host = document.getElementById('contextcraft-custom-modal-host');
+                  const host = document.getElementById('extools-custom-modal-host');
                   return host !== null && host.shadowRoot === null;
                 }"""
             )
@@ -269,10 +270,10 @@ def run_e2e():
             page.keyboard.press("Enter")
 
             # Verify floating toast appears AND is also strictly closed to webpage JS
-            page.wait_for_selector("#contextcraft-toast-host", timeout=10000)
+            page.wait_for_selector("#extools-toast-host", timeout=10000)
             toast_hidden = page.evaluate(
                 """() => {
-                  const host = document.getElementById('contextcraft-toast-host');
+                  const host = document.getElementById('extools-toast-host');
                   return host !== null && host.shadowRoot === null;
                 }"""
             )
@@ -422,10 +423,10 @@ def run_e2e():
                 },
             )
 
-            page.wait_for_selector("#contextcraft-image-dock-host", timeout=10000)
+            page.wait_for_selector("#extools-image-dock-host", timeout=10000)
             dock_state = page.evaluate(
                 """() => {
-                  const host = document.getElementById('contextcraft-image-dock-host');
+                  const host = document.getElementById('extools-image-dock-host');
                   const cs = host ? getComputedStyle(host) : null;
                   return {
                     exists: host !== null,

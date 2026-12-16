@@ -1,6 +1,6 @@
-// Minimal pure-Node PNG icon generator:
-// Crisp semi-transparent-feel dark obsidian rounded tile with a hairline border
-// and a clean lime-green (#a3e635) -> teal (#2dd4bf) gradient emblem (no shadows)
+// Ultra-minimal pure-Node PNG icon generator for exTools:
+// Smooth rounded squircle filled with our lime (#a3e635) -> teal (#2dd4bf) -> purple (#a855f7)
+// gradient and a single crisp geometric dark `x` mark centered inside (zero shadows, zero clutter).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -67,85 +67,63 @@ function sdRoundedBox(px, py, bx, by, r) {
   );
 }
 
-function sdSegment(px, py, ax, ay, bx, by) {
+function sdCapsule(px, py, ax, ay, bx, by, r) {
   const pax = px - ax;
   const pay = py - ay;
   const bax = bx - ax;
   const bay = by - ay;
   const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / (bax * bax + bay * bay)));
-  return Math.hypot(pax - bax * h, pay - bay * h);
+  return Math.hypot(pax - bax * h, pay - bay * h) - r;
 }
 
-function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {
-  const v0x = cx - ax;
-  const v0y = cy - ay;
-  const v1x = bx - ax;
-  const v1y = by - ay;
-  const v2x = px - ax;
-  const v2y = py - ay;
-  const dot00 = v0x * v0x + v0y * v0y;
-  const dot01 = v0x * v1x + v0y * v1y;
-  const dot02 = v0x * v2x + v0y * v2y;
-  const dot11 = v1x * v1x + v1y * v1y;
-  const dot12 = v1x * v2x + v1y * v2y;
-  const invDenom = 1 / (dot00 * dot11 - dot01 * dot01);
-  const u = (dot11 * dot02 - dot01 * dot12) * invDenom;
-  const v = (dot00 * dot12 - dot01 * dot02) * invDenom;
-  return u >= 0 && v >= 0 && u + v <= 1;
+function sampleGradient(t) {
+  // 3-stop smooth gradient: #a3e635 (0.0) -> #2dd4bf (0.52) -> #a855f7 (1.0)
+  const clamped = Math.max(0, Math.min(1, t));
+  if (clamped <= 0.52) {
+    const u = clamped / 0.52;
+    return [
+      163 + (45 - 163) * u,
+      230 + (212 - 230) * u,
+      53 + (191 - 53) * u,
+    ];
+  }
+  const u = (clamped - 0.52) / 0.48;
+  return [
+    45 + (168 - 45) * u,
+    212 + (85 - 212) * u,
+    191 + (247 - 191) * u,
+  ];
 }
 
 function renderIcon(size) {
   const rgba = Buffer.alloc(size * size * 4);
-  const aa = 1.35 / size;
+  const aa = 1.4 / size;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const nx = ((x + 0.5) / size) * 2 - 1;
       const ny = ((y + 0.5) / size) * 2 - 1;
 
-      const dTile = sdRoundedBox(nx, ny, 0.9, 0.9, 0.34);
+      const dTile = sdRoundedBox(nx, ny, 0.9, 0.9, 0.42);
       const tileAlpha = Math.max(0, Math.min(1, 0.5 - dTile / (aa * 2)));
       if (tileAlpha <= 0) continue;
 
-      // Minimal deep black tile
-      let r = 10;
-      let g = 12;
-      let b = 14;
+      // Diagonal lime -> teal -> purple gradient across the squircle
+      const t = (nx * 0.62 + ny * 0.52 + 1.0) / 2.0;
+      let [r, g, b] = sampleGradient(t);
 
-      // Crisp hairline border tinted subtly with lime->teal gradient
-      const tGrad = Math.max(0, Math.min(1, (nx + ny + 1.6) / 3.2));
-      const gradR = 163 + (45 - 163) * tGrad;  // #a3e635 -> #2dd4bf
-      const gradG = 230 + (212 - 230) * tGrad;
-      const gradB = 53 + (191 - 53) * tGrad;
+      // Single crisp, minimal geometric `x` centered inside
+      const arm = 0.36;
+      const thickness = size <= 16 ? 0.145 : 0.125;
+      const d1 = sdCapsule(nx, ny, -arm, -arm, arm, arm, thickness);
+      const d2 = sdCapsule(nx, ny, arm, -arm, -arm, arm, thickness);
+      const dMark = Math.min(d1, d2);
+      const markMask = Math.max(0, Math.min(1, 0.5 - dMark / (aa * 2)));
 
-      const borderWidth = size <= 16 ? 0.08 : 0.045;
-      const dBorder = Math.abs(dTile + borderWidth) - borderWidth * 0.7;
-      const borderMask = Math.max(0, Math.min(1, 0.5 - dBorder / (aa * 2)));
-      if (borderMask > 0) {
-        const ba = borderMask * 0.45;
-        r = r * (1 - ba) + gradR * ba;
-        g = g * (1 - ba) + gradG * ba;
-        b = b * (1 - ba) + gradB * ba;
-      }
-
-      // Minimal lime-green -> teal cursor / sparkle + play-frame glyph
-      const inPlay = pointInTriangle(nx, ny, -0.34, -0.32, -0.34, 0.32, 0.28, 0.0);
-      const dSparkV = sdSegment(nx, ny, 0.42, -0.46, 0.42, -0.22) - 0.055;
-      const dSparkH = sdSegment(nx, ny, 0.30, -0.34, 0.54, -0.34) - 0.055;
-      const sparkMask = Math.max(
-        0,
-        Math.min(1, 0.5 - Math.min(dSparkV, dSparkH) / (aa * 2))
-      );
-
-      if (inPlay) {
-        r = gradR;
-        g = gradG;
-        b = gradB;
-      }
-      if (sparkMask > 0) {
-        r = r * (1 - sparkMask) + gradR * sparkMask;
-        g = g * (1 - sparkMask) + gradG * sparkMask;
-        b = b * (1 - sparkMask) + gradB * sparkMask;
+      if (markMask > 0) {
+        r = r * (1 - markMask) + 8 * markMask;
+        g = g * (1 - markMask) + 10 * markMask;
+        b = b * (1 - markMask) + 12 * markMask;
       }
 
       const idx = (y * size + x) * 4;
@@ -163,4 +141,4 @@ for (const size of [16, 32, 48, 128]) {
   const png = renderIcon(size);
   fs.writeFileSync(path.join(iconsDir, `icon${size}.png`), png);
 }
-console.log('Generated minimal lime/teal icons (16, 32, 48, 128).');
+console.log('Generated simple exTools gradient icons (16, 32, 48, 128).');

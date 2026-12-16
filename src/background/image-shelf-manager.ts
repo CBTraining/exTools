@@ -213,7 +213,7 @@ export class ImageShelfManager {
   }
 
   /**
-   * Triggered by ContextCraft right-click -> "Copy image as png".
+   * Triggered by exTools right-click -> "Copy image as png".
    */
   async copyImageAsPngFromContextMenu(ctx: ActionExecutionContext): Promise<void> {
     const tabId = ctx.tab.id;

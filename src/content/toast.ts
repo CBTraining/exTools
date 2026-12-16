@@ -1,6 +1,6 @@
 import type { JobProgressUpdate } from '../shared/types.js';
 
-const HOST_ID = 'contextcraft-toast-host';
+const HOST_ID = 'extools-toast-host';
 
 const TOAST_STYLES = `
   :host {
@@ -362,7 +362,7 @@ export class ToastManager {
 
     const brand = document.createElement('div');
     brand.className = 'brand';
-    brand.textContent = 'ContextCraft · gif';
+    brand.textContent = 'exTools · gif';
     titleWrap.appendChild(brand);
 
     const label = document.createElement('div');

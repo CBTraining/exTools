@@ -1,7 +1,7 @@
 {
-  "name": "context-craft",
-  "version": "1.0.0",
-  "description": "Modular Chrome extension adding smart right-click context actions, starting with instant Video-to-GIF conversion (including <50MB adaptive compression).",
+  "name": "extools",
+  "version": "1.1.1",
+  "description": "exTools — minimal Chrome extension adding smart right-click tools (video to gif under 50mb and draggable png image shelf).",
   "private": true,
   "type": "module",
   "scripts": {

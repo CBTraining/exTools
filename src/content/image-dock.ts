@@ -1,7 +1,7 @@
 import { formatBytes } from '../shared/storage.js';
 import type { ImageShelfPayload } from '../shared/types.js';
 
-const DOCK_HOST_ID = 'contextcraft-image-dock-host';
+const DOCK_HOST_ID = 'extools-image-dock-host';
 const AUTO_HIDE_MS = 18000;
 
 const DOCK_STYLES = `

@@ -96,10 +96,10 @@ async function run() {
   if (isWatch) {
     const contexts = await Promise.all(configs.map((cfg) => esbuild.context(cfg)));
     await Promise.all(contexts.map((ctx) => ctx.watch()));
-    console.log('[ContextCraft] Watching for changes...');
+    console.log('[exTools] Watching for changes...');
   } else {
     await Promise.all(configs.map((cfg) => esbuild.build(cfg)));
-    console.log('[ContextCraft] Build completed -> dist/');
+    console.log('[exTools] Build completed -> dist/');
   }
 }
 

@@ -296,7 +296,7 @@ export class GifJobManager {
         });
         return;
       } catch (err) {
-        console.warn('[ContextCraft] Direct offscreen dispatch failed:', err);
+        console.warn('[exTools] Direct offscreen dispatch failed:', err);
       }
     }
 

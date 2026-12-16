@@ -1,7 +1,8 @@
 import type { ExtensionSettings, GifConversionOptions, RecentJobRecord } from './types.js';
 
-export const SETTINGS_STORAGE_KEY = 'contextcraft_settings_v1';
-export const HISTORY_STORAGE_KEY = 'contextcraft_history_v1';
+export const SETTINGS_STORAGE_KEY = 'extools_settings_v1';
+export const HISTORY_STORAGE_KEY = 'extools_history_v1';
+const LEGACY_SETTINGS_KEY = 'contextcraft_settings_v1';
 export const MAX_HISTORY_ITEMS = 8;
 
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -133,10 +134,14 @@ export function mergeSettings(
 }
 
 export async function getSettings(): Promise<ExtensionSettings> {
-  const result = await chrome.storage.sync.get(SETTINGS_STORAGE_KEY);
-  return mergeSettings(
-    result[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined
-  );
+  const result = await chrome.storage.sync.get([
+    SETTINGS_STORAGE_KEY,
+    LEGACY_SETTINGS_KEY,
+  ]);
+  const stored =
+    (result[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined) ??
+    (result[LEGACY_SETTINGS_KEY] as Partial<ExtensionSettings> | undefined);
+  return mergeSettings(stored);
 }
 
 export async function saveSettings(

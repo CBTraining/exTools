@@ -253,8 +253,9 @@ function isSameOriginUrl(urlA, urlB) {
 }
 
 // src/shared/storage.ts
-var SETTINGS_STORAGE_KEY = "contextcraft_settings_v1";
-var HISTORY_STORAGE_KEY = "contextcraft_history_v1";
+var SETTINGS_STORAGE_KEY = "extools_settings_v1";
+var HISTORY_STORAGE_KEY = "extools_history_v1";
+var LEGACY_SETTINGS_KEY = "contextcraft_settings_v1";
 var MAX_HISTORY_ITEMS = 8;
 var WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 var DEFAULT_SETTINGS = {
@@ -353,10 +354,12 @@ function mergeSettings(stored) {
   };
 }
 async function getSettings() {
-  const result = await chrome.storage.sync.get(SETTINGS_STORAGE_KEY);
-  return mergeSettings(
-    result[SETTINGS_STORAGE_KEY]
-  );
+  const result = await chrome.storage.sync.get([
+    SETTINGS_STORAGE_KEY,
+    LEGACY_SETTINGS_KEY
+  ]);
+  const stored = result[SETTINGS_STORAGE_KEY] ?? result[LEGACY_SETTINGS_KEY];
+  return mergeSettings(stored);
 }
 async function saveSettings(patch) {
   const current = await getSettings();
@@ -672,7 +675,7 @@ var ImageShelfManager = class {
     }
   }
   /**
-   * Triggered by ContextCraft right-click -> "Copy image as png".
+   * Triggered by exTools right-click -> "Copy image as png".
    */
   async copyImageAsPngFromContextMenu(ctx) {
     const tabId = ctx.tab.id;
@@ -1018,7 +1021,7 @@ var GifJobManager = class {
         });
         return;
       } catch (err) {
-        console.warn("[ContextCraft] Direct offscreen dispatch failed:", err);
+        console.warn("[exTools] Direct offscreen dispatch failed:", err);
       }
     }
     await this.runInPageCaptureFallback(job);

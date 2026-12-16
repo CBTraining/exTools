@@ -107,7 +107,7 @@
   }
 
   // src/content/custom-modal.ts
-  var MODAL_HOST_ID = "contextcraft-custom-modal-host";
+  var MODAL_HOST_ID = "extools-custom-modal-host";
   var MODAL_STYLES = `
   :host {
     all: initial;
@@ -946,7 +946,7 @@
   };
 
   // src/content/image-dock.ts
-  var DOCK_HOST_ID = "contextcraft-image-dock-host";
+  var DOCK_HOST_ID = "extools-image-dock-host";
   var AUTO_HIDE_MS = 18e3;
   var DOCK_STYLES = `
   :host {
@@ -1482,7 +1482,7 @@
   };
 
   // src/content/toast.ts
-  var HOST_ID = "contextcraft-toast-host";
+  var HOST_ID = "extools-toast-host";
   var TOAST_STYLES = `
   :host {
     all: initial;
@@ -1821,7 +1821,7 @@
       titleWrap.className = "title-wrap";
       const brand = document.createElement("div");
       brand.className = "brand";
-      brand.textContent = "ContextCraft \xB7 gif";
+      brand.textContent = "exTools \xB7 gif";
       titleWrap.appendChild(brand);
       const label = document.createElement("div");
       label.className = "label";

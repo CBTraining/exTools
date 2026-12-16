@@ -6,7 +6,7 @@ import type {
   VideoTargetMetadata,
 } from '../shared/types.js';
 
-const MODAL_HOST_ID = 'contextcraft-custom-modal-host';
+const MODAL_HOST_ID = 'extools-custom-modal-host';
 
 const MODAL_STYLES = `
   :host {
