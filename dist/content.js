@@ -2301,15 +2301,52 @@
   // src/content/index.ts
   var lastRightClickedVideo = null;
   var lastHintSent = null;
+  var tornDown = false;
   var MAX_NATIVE_COPY_ATTEMPTS = 3;
   var NATIVE_COPY_COOLDOWN_MS = 600;
   var NATIVE_COPY_WINDOW_MS = 1e4;
   var pendingNativeImageCopy = null;
   var nativeCopyFallbackTimer = null;
   var nativeCopyListenersAttached = false;
+  function isExtensionContextValid() {
+    if (tornDown) return false;
+    try {
+      return Boolean(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    } catch {
+      return false;
+    }
+  }
+  function teardownOrphanedScript() {
+    if (tornDown) return;
+    tornDown = true;
+    disarmNativeImageCopyCheck();
+    document.removeEventListener("mousedown", onDocumentMouseDown, true);
+    document.removeEventListener("contextmenu", onDocumentContextMenu, true);
+    document.removeEventListener("copy", onDocumentCopy, true);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  }
+  function safeSendMessage(msg) {
+    if (!isExtensionContextValid()) {
+      teardownOrphanedScript();
+      return Promise.resolve(null);
+    }
+    try {
+      return chrome.runtime.sendMessage(msg).then(
+        (res) => res,
+        () => {
+          if (!isExtensionContextValid()) {
+            teardownOrphanedScript();
+          }
+          return null;
+        }
+      );
+    } catch {
+      teardownOrphanedScript();
+      return Promise.resolve(null);
+    }
+  }
   function sendToBackground(msg) {
-    chrome.runtime.sendMessage(msg).catch(() => {
-    });
+    void safeSendMessage(msg);
   }
   var toastManager = new ToastManager((jobId) => {
     sendToBackground({ type: "CANCEL_JOB", jobId });
@@ -2363,10 +2400,11 @@
     }
   }
   function onArmedPointerMove(event) {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || tornDown) return;
     triggerNativeImageCopyCheck();
   }
   function onArmedFocus() {
+    if (tornDown) return;
     triggerNativeImageCopyCheck();
   }
   function armNativeImageCopyCheck(img) {
@@ -2392,7 +2430,7 @@
   }
   function triggerNativeImageCopyCheck() {
     const pending = pendingNativeImageCopy;
-    if (!pending || pending.checking) return;
+    if (!pending || pending.checking || tornDown) return;
     const now = Date.now();
     if (now > pending.expiresAt || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
       disarmNativeImageCopyCheck();
@@ -2404,48 +2442,36 @@
     pending.checking = true;
     pending.attempts++;
     pending.lastCheckAt = now;
-    chrome.runtime.sendMessage({
+    void safeSendMessage({
       type: "CHECK_CLIPBOARD_FOR_COPIED_IMAGE",
       suggestedFilename: pending.suggestedFilename
     }).then((res) => {
       const found = Boolean(res?.found);
-      if (found || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
+      if (found || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS || tornDown) {
         disarmNativeImageCopyCheck();
       } else if (pendingNativeImageCopy === pending) {
         pending.checking = false;
       }
-    }).catch(() => {
-      if (pendingNativeImageCopy === pending) {
-        pending.checking = false;
-      }
     });
   }
-  document.addEventListener(
-    "mousedown",
-    (event) => {
-      if (!event.isTrusted) return;
-      if (event.button === 2) {
-        trackPointerMedia(event);
-      } else if (pendingNativeImageCopy) {
-        triggerNativeImageCopyCheck();
-      }
-    },
-    true
-  );
-  document.addEventListener(
-    "contextmenu",
-    (event) => {
-      if (!event.isTrusted) return;
+  function onDocumentMouseDown(event) {
+    if (!event.isTrusted || tornDown) return;
+    if (event.button === 2) {
       trackPointerMedia(event);
-      const img = findImageAtPoint(event.clientX, event.clientY, event.target);
-      if (img) {
-        armNativeImageCopyCheck(img);
-      } else {
-        disarmNativeImageCopyCheck();
-      }
-    },
-    true
-  );
+    } else if (pendingNativeImageCopy) {
+      triggerNativeImageCopyCheck();
+    }
+  }
+  function onDocumentContextMenu(event) {
+    if (!event.isTrusted || tornDown) return;
+    trackPointerMedia(event);
+    const img = findImageAtPoint(event.clientX, event.clientY, event.target);
+    if (img) {
+      armNativeImageCopyCheck(img);
+    } else {
+      disarmNativeImageCopyCheck();
+    }
+  }
   function blobToBase642(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -2477,137 +2503,151 @@
     }
     return null;
   }
-  document.addEventListener(
-    "copy",
-    (event) => {
-      if (!event.isTrusted) return;
-      const items = event.clipboardData?.items;
-      if (items) {
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          if (item.type.startsWith("image/")) {
-            const file = item.getAsFile();
-            if (file && file.size > 0) {
-              void blobToBase642(file).then((base64Data) => {
-                sendToBackground({
-                  type: "IMAGE_COPIED_BASE64",
-                  mimeType: file.type || "image/png",
-                  base64Data,
-                  suggestedFilename: file.name || void 0
-                });
-              }).catch(() => {
-              });
-              return;
-            }
-          }
-        }
-      }
-      const img = (document.activeElement instanceof HTMLImageElement ? document.activeElement : null) || findSelectedImage();
-      if (img) {
-        const src = img.currentSrc || img.src;
-        if (src) {
-          if (src.startsWith("data:image/")) {
-            const comma = src.indexOf(",");
-            if (comma > 0) {
-              const mimeType = src.slice(5, comma).split(";")[0] || "image/png";
+  function onDocumentCopy(event) {
+    if (!event.isTrusted || tornDown) return;
+    const items = event.clipboardData?.items;
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file && file.size > 0) {
+            void blobToBase642(file).then((base64Data) => {
               sendToBackground({
                 type: "IMAGE_COPIED_BASE64",
-                mimeType,
-                base64Data: src.slice(comma + 1),
-                suggestedFilename: derivePngFilename(void 0, window.location.href)
+                mimeType: file.type || "image/png",
+                base64Data,
+                suggestedFilename: file.name || void 0
               });
-            }
-          } else if (/^https?:\/\//i.test(src)) {
-            sendToBackground({
-              type: "IMAGE_COPIED_BY_URL",
-              imageUrl: src,
-              suggestedFilename: derivePngFilename(src, window.location.href)
+            }).catch(() => {
             });
+            return;
           }
         }
       }
-    },
-    true
-  );
-  chrome.runtime.onMessage.addListener(
-    (rawMessage, sender, sendResponse) => {
-      if (!rawMessage || typeof rawMessage !== "object") return false;
-      if (!isBackgroundSender(sender, chrome.runtime.id, chrome.runtime.getURL(""))) {
-        return false;
-      }
-      switch (rawMessage.type) {
-        case "INSPECT_RIGHT_CLICKED_VIDEO": {
-          const meta = extractVideoMetadata(
-            lastRightClickedVideo,
-            rawMessage.fallbackSrcUrl
-          );
-          sendResponse(meta);
-          return false;
-        }
-        case "OPEN_CUSTOM_GIF_MODAL": {
-          const modalToken = rawMessage.modalToken;
-          customModal.open(rawMessage.metadata, rawMessage.settings, (options) => {
+    }
+    const img = (document.activeElement instanceof HTMLImageElement ? document.activeElement : null) || findSelectedImage();
+    if (img) {
+      const src = img.currentSrc || img.src;
+      if (src) {
+        if (src.startsWith("data:image/")) {
+          const comma = src.indexOf(",");
+          if (comma > 0) {
+            const mimeType = src.slice(5, comma).split(";")[0] || "image/png";
             sendToBackground({
-              type: "START_CUSTOM_GIF_JOB",
-              modalToken,
-              options
+              type: "IMAGE_COPIED_BASE64",
+              mimeType,
+              base64Data: src.slice(comma + 1),
+              suggestedFilename: derivePngFilename(void 0, window.location.href)
             });
+          }
+        } else if (/^https?:\/\//i.test(src)) {
+          sendToBackground({
+            type: "IMAGE_COPIED_BY_URL",
+            imageUrl: src,
+            suggestedFilename: derivePngFilename(src, window.location.href)
           });
-          sendResponse({ ok: true });
-          return false;
         }
-        case "JOB_PROGRESS_UPDATE": {
-          toastManager.update(rawMessage.update);
-          return false;
-        }
-        case "SHOW_IMAGE_SHELF": {
-          disarmNativeImageCopyCheck();
-          imageDock.show(rawMessage.payload, rawMessage.writeToClipboard);
-          sendResponse({ ok: true });
-          return false;
-        }
-        case "HIDE_IMAGE_SHELF": {
-          imageDock.hideFromRemote(rawMessage.shelfToken);
-          sendResponse({ ok: true });
-          return false;
-        }
-        case "CAPTURE_VIDEO_IN_PAGE": {
-          void captureVideoInPage(
-            rawMessage.jobId,
-            lastRightClickedVideo,
-            rawMessage.options,
-            rawMessage.fallbackSrcUrl
-          ).then((result) => {
-            sendResponse(result);
-          });
-          return true;
-        }
-        case "CANCEL_IN_PAGE_CAPTURE": {
-          cancelInPageCapture(rawMessage.jobId);
-          return false;
-        }
-        default:
-          return false;
       }
     }
-  );
-  if (window === window.top) {
-    const syncActiveShelf = () => {
-      chrome.runtime.sendMessage({ type: "GET_ACTIVE_IMAGE_SHELF" }).then((res) => {
-        const payload = res?.payload;
-        if (payload) {
-          imageDock.show(payload, false);
-        } else {
-          imageDock.hideFromRemote();
-        }
-      }).catch(() => {
-      });
-    };
-    syncActiveShelf();
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") {
-        syncActiveShelf();
+  }
+  function syncActiveShelf() {
+    if (tornDown) return;
+    void safeSendMessage({
+      type: "GET_ACTIVE_IMAGE_SHELF"
+    }).then((res) => {
+      if (!res) return;
+      if (res.payload) {
+        imageDock.show(res.payload, false);
+      } else {
+        imageDock.hideFromRemote();
       }
     });
+  }
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      syncActiveShelf();
+    }
+  }
+  document.addEventListener("mousedown", onDocumentMouseDown, true);
+  document.addEventListener("contextmenu", onDocumentContextMenu, true);
+  document.addEventListener("copy", onDocumentCopy, true);
+  if (isExtensionContextValid()) {
+    chrome.runtime.onMessage.addListener(
+      (rawMessage, sender, sendResponse) => {
+        if (!rawMessage || typeof rawMessage !== "object" || !isExtensionContextValid()) {
+          return false;
+        }
+        try {
+          if (!isBackgroundSender(sender, chrome.runtime.id, chrome.runtime.getURL(""))) {
+            return false;
+          }
+        } catch {
+          teardownOrphanedScript();
+          return false;
+        }
+        switch (rawMessage.type) {
+          case "INSPECT_RIGHT_CLICKED_VIDEO": {
+            const meta = extractVideoMetadata(
+              lastRightClickedVideo,
+              rawMessage.fallbackSrcUrl
+            );
+            sendResponse(meta);
+            return false;
+          }
+          case "OPEN_CUSTOM_GIF_MODAL": {
+            const modalToken = rawMessage.modalToken;
+            customModal.open(rawMessage.metadata, rawMessage.settings, (options) => {
+              sendToBackground({
+                type: "START_CUSTOM_GIF_JOB",
+                modalToken,
+                options
+              });
+            });
+            sendResponse({ ok: true });
+            return false;
+          }
+          case "JOB_PROGRESS_UPDATE": {
+            toastManager.update(rawMessage.update);
+            return false;
+          }
+          case "SHOW_IMAGE_SHELF": {
+            disarmNativeImageCopyCheck();
+            imageDock.show(rawMessage.payload, rawMessage.writeToClipboard);
+            sendResponse({ ok: true });
+            return false;
+          }
+          case "HIDE_IMAGE_SHELF": {
+            imageDock.hideFromRemote(rawMessage.shelfToken);
+            sendResponse({ ok: true });
+            return false;
+          }
+          case "CAPTURE_VIDEO_IN_PAGE": {
+            void captureVideoInPage(
+              rawMessage.jobId,
+              lastRightClickedVideo,
+              rawMessage.options,
+              rawMessage.fallbackSrcUrl
+            ).then((result) => {
+              try {
+                sendResponse(result);
+              } catch {
+              }
+            });
+            return true;
+          }
+          case "CANCEL_IN_PAGE_CAPTURE": {
+            cancelInPageCapture(rawMessage.jobId);
+            return false;
+          }
+          default:
+            return false;
+        }
+      }
+    );
+  }
+  if (window === window.top) {
+    syncActiveShelf();
+    document.addEventListener("visibilitychange", onVisibilityChange);
   }
 })();
