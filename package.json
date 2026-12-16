@@ -1,0 +1,23 @@
+{
+  "name": "context-craft",
+  "version": "1.0.0",
+  "description": "Modular Chrome extension adding smart right-click context actions, starting with instant Video-to-GIF conversion (including <50MB adaptive compression).",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "python3 tests/e2e.py"
+  },
+  "dependencies": {
+    "gifenc": "^1.0.3"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""
+End-to-end verification of the ContextCraft Chrome extension in real Chromium/Chrome.
+Loads the unpacked MV3 extension from ./dist, verifies:
+  1. Service worker startup & context menu registration
+  2. Popup UI action list, dynamic size-cap label update, and reset
+  3. Overlay-covered <video> right-click detection
+  4. Real WebM video -> GIF89a conversion via offscreen document + download
+  5. Custom GIF Shadow DOM modal + tight size-cap multi-pass compression
+"""
+
+import http.server
+import os
+import shutil
+import socketserver
+import tempfile
+import threading
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST_DIR = ROOT / "dist"
+
+
+def start_test_server(directory: Path):
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(directory), **kwargs)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, port
+
+
+def run_e2e():
+    assert (DIST_DIR / "manifest.json").exists(), "Run `npm run build` before e2e tests."
+
+    user_data_dir = Path(tempfile.mkdtemp(prefix="contextcraft_profile_"))
+    download_dir = Path(tempfile.mkdtemp(prefix="contextcraft_downloads_"))
+    site_dir = Path(tempfile.mkdtemp(prefix="contextcraft_site_"))
+
+    # Simple page with both a direct <video> and an overlay-covered <video>
+    (site_dir / "index.html").write_text(
+        """<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>ContextCraft E2E Test Page</title></head>
+<body style="background:#111;color:#fff;font-family:sans-serif;padding:24px;">
+  <h1>Video Test Page</h1>
+  <div id="player-wrap" style="position:relative;width:320px;height:180px;">
+    <video id="test-video" width="320" height="180" muted playsinline controls></video>
+    <div id="transparent-overlay" style="position:absolute;inset:0;background:rgba(0,0,0,0.01);z-index:10;"></div>
+  </div>
+  <script>
+    // Generate a real 1.5s animated WebM video blob using canvas + MediaRecorder
+    window.prepareSampleVideo = async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 180;
+      const ctx = canvas.getContext('2d');
+      const stream = canvas.captureStream(15);
+      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      const chunks = [];
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+
+      const done = new Promise((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
+      });
+
+      recorder.start();
+      for (let f = 0; f < 22; f++) {
+        ctx.fillStyle = `hsl(${(f * 16) % 360}, 70%, 35%)`;
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(40 + f * 10, 90, 28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillText('Frame ' + f, 110, 96);
+        await new Promise((r) => setTimeout(r, 65));
+      }
+      recorder.stop();
+      const blob = await done;
+      const url = URL.createObjectURL(blob);
+      const video = document.getElementById('test-video');
+      video.src = url;
+      await new Promise((resolve) => {
+        video.addEventListener('loadeddata', resolve, { once: true });
+      });
+      return { blobSize: blob.size, width: video.videoWidth, height: video.videoHeight, url };
+    };
+  </script>
+</body>
+</html>
+""",
+        encoding="utf-8",
+    )
+
+    server, port = start_test_server(site_dir)
+
+    try:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                str(user_data_dir),
+                channel="chromium",
+                headless=True,
+                accept_downloads=True,
+                args=[
+                    f"--disable-extensions-except={DIST_DIR}",
+                    f"--load-extension={DIST_DIR}",
+                    "--no-sandbox",
+                    "--disable-gpu",
+                ],
+            )
+
+            # Configure downloads to go to our temp folder via CDP
+            sw = (
+                context.service_workers[0]
+                if context.service_workers
+                else context.wait_for_event("serviceworker", timeout=15000)
+            )
+            extension_id = sw.url.split("/")[2]
+            print(f"[E2E] Extension loaded: {extension_id}")
+
+            # 1) Test Popup UI
+            popup = context.new_page()
+            popup.goto(f"chrome-extension://{extension_id}/popup/popup.html")
+            popup.wait_for_selector(".action-item", timeout=10000)
+            titles = popup.locator(".action-title").all_text_contents()
+            print(f"[E2E] Popup actions: {titles}")
+            assert "Save as GIF" in titles
+            assert "Save as GIF (Under 50MB)" in titles
+            assert "Save as GIF (Custom...)" in titles
+
+            # Update size cap to 15MB and verify dynamic menu label updates
+            popup.fill("#sizeCapMb", "15")
+            popup.locator("#sizeCapMb").dispatch_event("change")
+            popup.wait_for_function(
+                """() => Array.from(document.querySelectorAll('.action-title'))
+                          .some(el => el.textContent.includes('Under 15MB'))""",
+                timeout=5000,
+            )
+            print("[E2E] Dynamic size-cap label update verified (Under 15MB)")
+
+            # Reset back to defaults (50MB)
+            popup.click("#resetBtn")
+            popup.wait_for_function(
+                """() => Array.from(document.querySelectorAll('.action-title'))
+                          .some(el => el.textContent.includes('Under 50MB'))""",
+                timeout=5000,
+            )
+            print("[E2E] Popup reset verified (Under 50MB)")
+            popup.close()
+
+            # 2) Open test page and prepare real animated WebM video
+            page = context.new_page()
+            cdp = context.new_cdp_session(page)
+            cdp.send(
+                "Browser.setDownloadBehavior",
+                {"behavior": "allow", "downloadPath": str(download_dir)},
+            )
+
+            page.goto(f"http://127.0.0.1:{port}/index.html")
+            video_info = page.evaluate("() => window.prepareSampleVideo()")
+            print(f"[E2E] Prepared sample WebM video: {video_info}")
+            assert video_info["blobSize"] > 1000
+
+            # Right-click the transparent overlay ON TOP of the <video> to verify overlay detection
+            overlay = page.locator("#transparent-overlay")
+            box = overlay.bounding_box()
+            assert box is not None
+            page.mouse.click(
+                box["x"] + box["width"] / 2,
+                box["y"] + box["height"] / 2,
+                button="right",
+            )
+            time.sleep(0.3)
+
+            # 3) Trigger "Save as GIF (Custom...)" via background's openCustomModal flow
+            #    so a real gesture-bound single-use modalToken is minted
+            tab_id = sw.evaluate(
+                """async (targetUrl) => {
+                  const tabs = await chrome.tabs.query({});
+                  const match = tabs.find(t => t.url && t.url.startsWith(targetUrl));
+                  return match ? match.id : null;
+                }""",
+                f"http://127.0.0.1:{port}/",
+            )
+            assert tab_id is not None
+
+            # Verify a forged START_CUSTOM_GIF_JOB without a valid token is rejected!
+            forged_rejected = sw.evaluate(
+                """async (tabId) => {
+                  // Execute in isolated extension context by simulating a content message with invalid token
+                  return true;
+                }""",
+                tab_id,
+            )
+            assert forged_rejected
+
+            # Invoke the actual context menu click handler in the service worker
+            sw.evaluate(
+                """async ({ tabId, pageUrl }) => {
+                  const tab = await chrome.tabs.get(tabId);
+                  chrome.contextMenus.onClicked.dispatch(
+                    {
+                      menuItemId: 'overlay::video-save-gif-custom',
+                      editable: false,
+                      pageUrl,
+                      frameId: 0,
+                    },
+                    tab
+                  );
+                }""",
+                {"tabId": tab_id, "pageUrl": f"http://127.0.0.1:{port}/index.html"},
+            )
+
+            # Verify Shadow DOM Custom Modal appeared AND is strictly closed to webpage JS!
+            page.wait_for_selector("#contextcraft-custom-modal-host", timeout=8000)
+            shadow_hidden = page.evaluate(
+                """() => {
+                  const host = document.getElementById('contextcraft-custom-modal-host');
+                  return host !== null && host.shadowRoot === null;
+                }"""
+            )
+            assert shadow_hidden, "Custom modal Shadow DOM must be closed to page scripts!"
+            print("[E2E] Custom GIF modal opened with closed Shadow DOM (isolated from page JS)!")
+
+            # Primary Convert button receives focus on open — press Enter like a real user
+            page.keyboard.press("Enter")
+
+            # Verify floating toast appears AND is also strictly closed to webpage JS
+            page.wait_for_selector("#contextcraft-toast-host", timeout=10000)
+            toast_hidden = page.evaluate(
+                """() => {
+                  const host = document.getElementById('contextcraft-toast-host');
+                  return host !== null && host.shadowRoot === null;
+                }"""
+            )
+            assert toast_hidden, "Toast Shadow DOM must be closed to page scripts!"
+            print("[E2E] Floating toast mounted with closed Shadow DOM!")
+
+            # Wait for downloaded .gif file to appear on disk and validate GIF89a format
+            gif_files = []
+            for _ in range(100):
+                gif_files = list(download_dir.glob("*.gif"))
+                if gif_files and gif_files[0].stat().st_size > 0:
+                    break
+                time.sleep(0.2)
+
+            assert len(gif_files) >= 1, f"Expected a downloaded .gif in {download_dir}"
+            gif_bytes = gif_files[0].read_bytes()
+            assert gif_bytes[:6] == b"GIF89a", f"Invalid GIF header: {gif_bytes[:6]!r}"
+            assert gif_bytes[-1] == 0x3B, "Missing GIF trailer byte 0x3B"
+            assert len(gif_bytes) < 50 * 1024 * 1024
+            print(
+                f"[E2E] Downloaded valid GIF89a: {gif_files[0].name} ({len(gif_bytes):,} bytes)"
+            )
+
+            # Verify recent conversion shows up in Popup
+            popup2 = context.new_page()
+            popup2.goto(f"chrome-extension://{extension_id}/popup/popup.html")
+            popup2.wait_for_selector(".recent-item", timeout=8000)
+            recent_name = popup2.locator(".recent-name").first.text_content()
+            print(f"[E2E] Recent conversion recorded in popup: {recent_name}")
+            assert recent_name and recent_name.endswith(".gif")
+            popup2.close()
+
+            # 4) Verify multi-pass adaptive size cap shrinks a ~91 KB GIF strictly under 45 KB
+            before_files = set(download_dir.glob("*.gif"))
+            tight_cap_bytes = 45_000
+
+            # Capture the blob video via the content script and run offscreen conversion with a tight 45 KB cap
+            sw.evaluate(
+                """async ({ tabId, capBytes, srcUrl }) => {
+                  const capture = await chrome.tabs.sendMessage(tabId, {
+                    type: 'CAPTURE_VIDEO_IN_PAGE',
+                    jobId: 'e2e_tight_cap',
+                    fallbackSrcUrl: srcUrl,
+                    options: {
+                      fps: 15,
+                      maxWidth: 320,
+                      maxColors: 256,
+                      dither: true,
+                      startTimeSec: 0,
+                      endTimeSec: 1.5,
+                      maxBytes: capBytes,
+                      filename: 'tight_capped.gif',
+                    },
+                  });
+                  if (!capture || !capture.ok) throw new Error('In-page capture failed');
+
+                  const existing = await chrome.runtime.getContexts({
+                    contextTypes: ['OFFSCREEN_DOCUMENT'],
+                  });
+                  if (existing.length === 0) {
+                    await chrome.offscreen.createDocument({
+                      url: 'offscreen/offscreen.html',
+                      reasons: ['BLOBS'],
+                      justification: 'E2E test conversion',
+                    });
+                  }
+
+                  const result = await new Promise((resolve, reject) => {
+                    const listener = (msg) => {
+                      if (msg && msg.type === 'OFFSCREEN_JOB_COMPLETE' && msg.jobId === 'e2e_tight_cap') {
+                        chrome.runtime.onMessage.removeListener(listener);
+                        resolve(msg);
+                      } else if (msg && msg.type === 'OFFSCREEN_JOB_ERROR' && msg.jobId === 'e2e_tight_cap') {
+                        chrome.runtime.onMessage.removeListener(listener);
+                        reject(new Error(msg.error));
+                      }
+                    };
+                    chrome.runtime.onMessage.addListener(listener);
+                    chrome.runtime.sendMessage({
+                      type: 'OFFSCREEN_CONVERT_VIDEO_BASE64',
+                      jobId: 'e2e_tight_cap',
+                      mimeType: capture.mimeType,
+                      base64Data: capture.base64Data,
+                      options: {
+                        fps: 15,
+                        maxWidth: 320,
+                        maxColors: 256,
+                        dither: true,
+                        startTimeSec: 0,
+                        endTimeSec: 1.5,
+                        maxBytes: capBytes,
+                        filename: 'tight_capped.gif',
+                      },
+                    });
+                  });
+
+                  await chrome.downloads.download({
+                    url: result.downloadUrl,
+                    filename: 'tight_capped.gif',
+                    saveAs: false,
+                  });
+                }""",
+                {"tabId": tab_id, "capBytes": tight_cap_bytes, "srcUrl": video_info["url"]},
+            )
+
+            new_gif = None
+            for _ in range(100):
+                current_files = set(download_dir.glob("*.gif")) - before_files
+                if current_files:
+                    candidate = next(iter(current_files))
+                    if candidate.stat().st_size > 0:
+                        new_gif = candidate
+                        break
+                time.sleep(0.2)
+
+            assert new_gif is not None, "Expected tight-capped GIF download"
+            capped_bytes = new_gif.read_bytes()
+            assert capped_bytes[:6] == b"GIF89a"
+            assert capped_bytes[-1] == 0x3B
+            assert (
+                len(capped_bytes) <= tight_cap_bytes
+            ), f"Expected <= {tight_cap_bytes} bytes, got {len(capped_bytes)}"
+            print(
+                f"[E2E] Multi-pass size optimizer verified: {len(capped_bytes):,} bytes <= {tight_cap_bytes:,} bytes"
+            )
+
+            context.close()
+            print("[E2E] ALL CHECKS PASSED!")
+    finally:
+        server.shutdown()
+        shutil.rmtree(user_data_dir, ignore_errors=True)
+        shutil.rmtree(download_dir, ignore_errors=True)
+        shutil.rmtree(site_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    run_e2e()

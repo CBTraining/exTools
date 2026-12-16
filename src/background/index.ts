@@ -1,0 +1,180 @@
+import { createActionRegistry } from '../actions/index.js';
+import type { BackgroundMessage, PopupStateResponse } from '../shared/messages.js';
+import {
+  isExtensionOwnSender,
+  isOffscreenSender,
+  isPopupSender,
+} from '../shared/security.js';
+import {
+  getRecentJobs,
+  getSettings,
+  onSettingsChanged,
+  resetSettings,
+  saveSettings,
+} from '../shared/storage.js';
+import { GifJobManager } from './job-manager.js';
+
+const jobManager = new GifJobManager();
+let settingsWriteQueue: Promise<void> = Promise.resolve();
+
+const registry = createActionRegistry({
+  videoToGif: {
+    startInstantConversion: (ctx, mode) =>
+      jobManager.startInstantConversion(ctx, mode),
+    openCustomModal: (ctx) => jobManager.openCustomModal(ctx),
+  },
+});
+
+async function syncMenusFromStorage(): Promise<void> {
+  const settings = await getSettings();
+  await registry.rebuildContextMenus(settings);
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void syncMenusFromStorage();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void syncMenusFromStorage();
+});
+
+onSettingsChanged((nextSettings) => {
+  void registry.rebuildContextMenus(nextSettings);
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  void (async () => {
+    const settings = await getSettings();
+    await registry.handleMenuClick(info, tab, settings);
+  })();
+});
+
+chrome.runtime.onMessage.addListener(
+  (
+    rawMessage: BackgroundMessage,
+    sender: chrome.runtime.MessageSender,
+    sendResponse: (response?: unknown) => void
+  ) => {
+    if (!rawMessage || typeof rawMessage !== 'object') return false;
+
+    const runtimeId = chrome.runtime.id;
+    if (!isExtensionOwnSender(sender, runtimeId)) {
+      return false;
+    }
+
+    const popupPrefix = chrome.runtime.getURL('popup/');
+    const offscreenUrl = chrome.runtime.getURL('offscreen/offscreen.html');
+
+    switch (rawMessage.type) {
+      case 'CONTEXT_TARGET_HINT': {
+        if (sender.tab?.id === undefined) return false;
+        void registry.setOverlayVideoMenuVisible(Boolean(rawMessage.hasOverlayVideo));
+        return false;
+      }
+
+      case 'START_CUSTOM_GIF_JOB': {
+        const tabId = sender.tab?.id;
+        const frameId = sender.frameId ?? 0;
+        if (tabId === undefined) {
+          sendResponse({ ok: false, error: 'Invalid sender' });
+          return false;
+        }
+        void jobManager
+          .startCustomJob(tabId, frameId, rawMessage.modalToken, rawMessage.options)
+          .then((ok) => sendResponse({ ok }));
+        return true;
+      }
+
+      case 'CANCEL_JOB': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        const ok = jobManager.cancelJob(rawMessage.jobId, tabId);
+        sendResponse({ ok });
+        return false;
+      }
+
+      case 'GET_POPUP_STATE': {
+        if (!isPopupSender(sender, runtimeId, popupPrefix)) {
+          return false;
+        }
+        void (async () => {
+          const [settings, recentJobs] = await Promise.all([
+            getSettings(),
+            getRecentJobs(),
+          ]);
+          const response: PopupStateResponse = {
+            settings,
+            actions: registry.getDescriptors(settings),
+            recentJobs,
+          };
+          sendResponse(response);
+        })();
+        return true;
+      }
+
+      case 'UPDATE_SETTINGS': {
+        if (!isPopupSender(sender, runtimeId, popupPrefix)) {
+          return false;
+        }
+        settingsWriteQueue = settingsWriteQueue
+          .catch(() => {})
+          .then(async () => {
+            const updated = await saveSettings(rawMessage.patch);
+            await registry.rebuildContextMenus(updated);
+            sendResponse({
+              settings: updated,
+              actions: registry.getDescriptors(updated),
+            });
+          });
+        return true;
+      }
+
+      case 'RESET_SETTINGS': {
+        if (!isPopupSender(sender, runtimeId, popupPrefix)) {
+          return false;
+        }
+        settingsWriteQueue = settingsWriteQueue
+          .catch(() => {})
+          .then(async () => {
+            const fresh = await resetSettings();
+            await registry.rebuildContextMenus(fresh);
+            sendResponse({
+              settings: fresh,
+              actions: registry.getDescriptors(fresh),
+            });
+          });
+        return true;
+      }
+
+      case 'OFFSCREEN_JOB_PROGRESS': {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        jobManager.handleOffscreenProgress(rawMessage.update);
+        return false;
+      }
+
+      case 'OFFSCREEN_JOB_COMPLETE': {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        void jobManager.handleOffscreenComplete(rawMessage);
+        return false;
+      }
+
+      case 'OFFSCREEN_JOB_ERROR': {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        void jobManager.handleOffscreenError(rawMessage.jobId, rawMessage.error);
+        return false;
+      }
+
+      default:
+        return false;
+    }
+  }
+);

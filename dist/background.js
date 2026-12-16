@@ -1,0 +1,948 @@
+// src/actions/registry.ts
+var OVERLAY_MENU_PREFIX = "overlay::";
+var OVERLAY_FALLBACK_CONTEXTS = [
+  "page",
+  "frame",
+  "image",
+  "link"
+];
+var ActionRegistry = class {
+  modules = [];
+  actionMap = /* @__PURE__ */ new Map();
+  overlayMenuIds = /* @__PURE__ */ new Set();
+  overlayVisible = false;
+  rebuildQueue = Promise.resolve();
+  registerModule(mod) {
+    this.modules.push(mod);
+    for (const action of mod.actions) {
+      if (this.actionMap.has(action.id)) {
+        throw new Error(`Duplicate context action ID: "${action.id}"`);
+      }
+      this.actionMap.set(action.id, { action, module: mod });
+    }
+  }
+  getModules() {
+    return this.modules;
+  }
+  getDescriptors(settings) {
+    const out = [];
+    for (const mod of this.modules) {
+      for (const action of mod.actions) {
+        out.push({
+          id: action.id,
+          moduleId: mod.id,
+          moduleName: mod.name,
+          title: action.getTitle(settings),
+          description: action.description,
+          contexts: action.contexts,
+          defaultEnabled: action.defaultEnabled
+        });
+      }
+    }
+    return out;
+  }
+  isActionEnabled(action, settings) {
+    const explicit = settings.enabledActions[action.id];
+    return explicit !== void 0 ? explicit : action.defaultEnabled;
+  }
+  /**
+   * Rebuilds all Chrome context menus cleanly from registered modules and settings.
+   * Serialized via a promise queue to prevent duplicate ID races on startup/settings updates.
+   */
+  rebuildContextMenus(settings) {
+    this.rebuildQueue = this.rebuildQueue.catch(() => {
+    }).then(() => this.doRebuildContextMenus(settings));
+    return this.rebuildQueue;
+  }
+  async doRebuildContextMenus(settings) {
+    await new Promise((resolve) => {
+      chrome.contextMenus.removeAll(() => {
+        void chrome.runtime.lastError;
+        resolve();
+      });
+    });
+    this.overlayMenuIds.clear();
+    this.overlayVisible = false;
+    for (const mod of this.modules) {
+      for (const action of mod.actions) {
+        if (!this.isActionEnabled(action, settings)) continue;
+        const title = action.getTitle(settings);
+        await this.createMenuItem({
+          id: action.id,
+          title,
+          contexts: action.contexts,
+          visible: true
+        });
+        if (action.supportsOverlayVideo && settings.detectOverlayVideos) {
+          const overlayId = `${OVERLAY_MENU_PREFIX}${action.id}`;
+          this.overlayMenuIds.add(overlayId);
+          await this.createMenuItem({
+            id: overlayId,
+            title,
+            contexts: OVERLAY_FALLBACK_CONTEXTS,
+            visible: false
+          });
+        }
+      }
+    }
+  }
+  createMenuItem(props) {
+    return new Promise((resolve) => {
+      chrome.contextMenus.create(props, () => {
+        void chrome.runtime.lastError;
+        resolve();
+      });
+    });
+  }
+  /**
+   * Shows or hides overlay-video fallback menu items right before the context menu opens.
+   */
+  async setOverlayVideoMenuVisible(visible) {
+    if (this.overlayMenuIds.size === 0 || this.overlayVisible === visible) {
+      return;
+    }
+    this.overlayVisible = visible;
+    await Promise.all(
+      Array.from(this.overlayMenuIds).map(
+        (id) => new Promise((resolve) => {
+          chrome.contextMenus.update(id, { visible }, () => {
+            void chrome.runtime.lastError;
+            resolve();
+          });
+        })
+      )
+    );
+  }
+  async handleMenuClick(info, tab, settings) {
+    if (!tab || tab.id === void 0) return false;
+    const rawId = String(info.menuItemId);
+    const viaOverlayFallback = rawId.startsWith(OVERLAY_MENU_PREFIX);
+    const actionId = viaOverlayFallback ? rawId.slice(OVERLAY_MENU_PREFIX.length) : rawId;
+    const entry = this.actionMap.get(actionId);
+    if (!entry) return false;
+    if (viaOverlayFallback) {
+      void this.setOverlayVideoMenuVisible(false);
+    }
+    await entry.action.execute({
+      info,
+      tab,
+      settings,
+      viaOverlayFallback
+    });
+    return true;
+  }
+};
+
+// src/actions/video-to-gif/index.ts
+function createVideoToGifModule(handlers) {
+  return {
+    id: "video-to-gif",
+    name: "Video to GIF",
+    description: "Right-click any video to convert and save it as a GIF.",
+    actions: [
+      {
+        id: "video-save-gif",
+        getTitle: () => "Save as GIF",
+        description: "Instantly convert the right-clicked video to a GIF using your default settings.",
+        contexts: ["video"],
+        defaultEnabled: true,
+        supportsOverlayVideo: true,
+        execute: (ctx) => handlers.startInstantConversion(ctx, "standard")
+      },
+      {
+        id: "video-save-gif-capped",
+        getTitle: (settings) => {
+          const cap = Math.max(1, Math.round(settings.gifDefaults.sizeCapMb));
+          return `Save as GIF (Under ${cap}MB)`;
+        },
+        description: "Instantly convert to GIF and automatically optimize resolution, FPS, and palette to guarantee the file stays under your MB limit (default 50MB).",
+        contexts: ["video"],
+        defaultEnabled: true,
+        supportsOverlayVideo: true,
+        execute: (ctx) => handlers.startInstantConversion(ctx, "capped")
+      },
+      {
+        id: "video-save-gif-custom",
+        getTitle: () => "Save as GIF (Custom...)",
+        description: "Open an interactive overlay on the page to trim start/end time, choose FPS, width, quality, and custom size cap.",
+        contexts: ["video"],
+        defaultEnabled: true,
+        supportsOverlayVideo: true,
+        execute: (ctx) => handlers.openCustomModal(ctx)
+      }
+    ]
+  };
+}
+
+// src/actions/index.ts
+function createActionRegistry(deps) {
+  const registry2 = new ActionRegistry();
+  registry2.registerModule(createVideoToGifModule(deps.videoToGif));
+  return registry2;
+}
+
+// src/shared/security.ts
+var MAX_FETCH_VIDEO_BYTES = 300 * 1024 * 1024;
+var MAX_INPAGE_BASE64_CHARS = 70 * 1024 * 1024;
+var MODAL_TOKEN_TTL_MS = 10 * 60 * 1e3;
+function isExtensionOwnSender(sender, runtimeId) {
+  return sender.id === runtimeId;
+}
+function isOffscreenSender(sender, runtimeId, offscreenUrl) {
+  return sender.id === runtimeId && sender.tab === void 0 && sender.url === offscreenUrl;
+}
+function isPopupSender(sender, runtimeId, popupPrefix) {
+  if (sender.id !== runtimeId || typeof sender.url !== "string") {
+    return false;
+  }
+  if (!sender.url.startsWith(popupPrefix)) {
+    return false;
+  }
+  const expectedOrigin = new URL(popupPrefix).origin;
+  if (sender.origin !== void 0 && sender.origin !== expectedOrigin) {
+    return false;
+  }
+  return true;
+}
+function isSafeHttpVideoUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+function isExtensionOwnedBlobUrl(url, extensionOrigin) {
+  if (typeof url !== "string") return false;
+  const expectedPrefix = `blob:${extensionOrigin}/`;
+  return url.startsWith(expectedPrefix);
+}
+function isSameOriginUrl(urlA, urlB) {
+  if (!urlA || !urlB) return false;
+  try {
+    const a = new URL(urlA);
+    const b = new URL(urlB);
+    return a.origin !== "null" && a.origin === b.origin;
+  } catch {
+    return false;
+  }
+}
+
+// src/shared/storage.ts
+var SETTINGS_STORAGE_KEY = "contextcraft_settings_v1";
+var HISTORY_STORAGE_KEY = "contextcraft_history_v1";
+var MAX_HISTORY_ITEMS = 8;
+var WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+var DEFAULT_SETTINGS = {
+  enabledActions: {
+    "video-save-gif": true,
+    "video-save-gif-capped": true,
+    "video-save-gif-custom": true
+  },
+  gifDefaults: {
+    fps: 15,
+    maxWidth: 640,
+    maxColors: 256,
+    dither: true,
+    maxDurationSec: 30,
+    sizeCapMb: 50
+  },
+  detectOverlayVideos: true
+};
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+function clampFloat(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+function sanitizeGifOptions(raw, fallbackFilename = "clip.gif") {
+  const startTimeSec = clampFloat(raw?.startTimeSec, 0, 36e3, 0);
+  let endTimeSec;
+  if (raw?.endTimeSec !== void 0 && Number.isFinite(Number(raw.endTimeSec))) {
+    const clampedEnd = clampFloat(raw.endTimeSec, startTimeSec + 0.1, startTimeSec + 300, startTimeSec + 30);
+    endTimeSec = clampedEnd;
+  }
+  let maxBytes;
+  if (raw?.maxBytes !== void 0 && Number.isFinite(Number(raw.maxBytes)) && Number(raw.maxBytes) > 0) {
+    maxBytes = clampInt(raw.maxBytes, 1e4, 500 * 1024 * 1024, 50 * 1024 * 1024);
+  }
+  return {
+    fps: clampInt(raw?.fps, 5, 24, DEFAULT_SETTINGS.gifDefaults.fps),
+    maxWidth: clampInt(raw?.maxWidth, 0, 1920, DEFAULT_SETTINGS.gifDefaults.maxWidth),
+    maxColors: clampInt(raw?.maxColors, 16, 256, DEFAULT_SETTINGS.gifDefaults.maxColors),
+    dither: typeof raw?.dither === "boolean" ? raw.dither : DEFAULT_SETTINGS.gifDefaults.dither,
+    startTimeSec,
+    endTimeSec,
+    maxBytes,
+    filename: sanitizeGifFilename(raw?.filename ?? fallbackFilename)
+  };
+}
+function mergeSettings(stored) {
+  if (!stored || typeof stored !== "object") {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+  const rawActions = stored.enabledActions;
+  const enabledActions = { ...DEFAULT_SETTINGS.enabledActions };
+  if (rawActions && typeof rawActions === "object") {
+    for (const [k, v] of Object.entries(rawActions)) {
+      if (typeof v === "boolean" && /^[a-z0-9_-]{1,64}$/i.test(k)) {
+        enabledActions[k] = v;
+      }
+    }
+  }
+  const rawGif = stored.gifDefaults;
+  return {
+    enabledActions,
+    gifDefaults: {
+      fps: clampInt(rawGif?.fps, 5, 24, DEFAULT_SETTINGS.gifDefaults.fps),
+      maxWidth: clampInt(rawGif?.maxWidth, 0, 1920, DEFAULT_SETTINGS.gifDefaults.maxWidth),
+      maxColors: clampInt(rawGif?.maxColors, 16, 256, DEFAULT_SETTINGS.gifDefaults.maxColors),
+      dither: typeof rawGif?.dither === "boolean" ? rawGif.dither : DEFAULT_SETTINGS.gifDefaults.dither,
+      maxDurationSec: clampInt(
+        rawGif?.maxDurationSec,
+        0,
+        300,
+        DEFAULT_SETTINGS.gifDefaults.maxDurationSec
+      ),
+      sizeCapMb: clampInt(rawGif?.sizeCapMb, 1, 500, DEFAULT_SETTINGS.gifDefaults.sizeCapMb)
+    },
+    detectOverlayVideos: typeof stored.detectOverlayVideos === "boolean" ? stored.detectOverlayVideos : DEFAULT_SETTINGS.detectOverlayVideos
+  };
+}
+async function getSettings() {
+  const result = await chrome.storage.sync.get(SETTINGS_STORAGE_KEY);
+  return mergeSettings(result[SETTINGS_STORAGE_KEY]);
+}
+async function saveSettings(patch) {
+  const current = await getSettings();
+  const next = mergeSettings({
+    enabledActions: {
+      ...current.enabledActions,
+      ...patch.enabledActions ?? {}
+    },
+    gifDefaults: {
+      ...current.gifDefaults,
+      ...patch.gifDefaults ?? {}
+    },
+    detectOverlayVideos: patch.detectOverlayVideos ?? current.detectOverlayVideos
+  });
+  await chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next });
+  return next;
+}
+async function resetSettings() {
+  const fresh = structuredClone(DEFAULT_SETTINGS);
+  await chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: fresh });
+  return fresh;
+}
+function onSettingsChanged(callback) {
+  const listener = (changes, areaName) => {
+    if (areaName === "sync" && changes[SETTINGS_STORAGE_KEY]) {
+      const next = mergeSettings(
+        changes[SETTINGS_STORAGE_KEY].newValue
+      );
+      callback(next);
+    }
+  };
+  chrome.storage.onChanged.addListener(listener);
+  return () => chrome.storage.onChanged.removeListener(listener);
+}
+async function getRecentJobs() {
+  const result = await chrome.storage.local.get(HISTORY_STORAGE_KEY);
+  const list = result[HISTORY_STORAGE_KEY];
+  return Array.isArray(list) ? list : [];
+}
+async function addRecentJob(record) {
+  const existing = await getRecentJobs();
+  const updated = [record, ...existing.filter((r) => r.id !== record.id)].slice(
+    0,
+    MAX_HISTORY_ITEMS
+  );
+  await chrome.storage.local.set({ [HISTORY_STORAGE_KEY]: updated });
+}
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(2)} MB`;
+}
+function sanitizeFilename(raw, fallback = "video") {
+  let cleaned = String(raw || "").replace(/[<>:"/\\|?*\u0000-\u001F\u007F]/g, "_").replace(/\.\.+/g, "_").replace(/\s+/g, "_").replace(/_+/g, "_").replace(/^[_.-]+|[_.-]+$/g, "").slice(0, 80);
+  if (!cleaned || WINDOWS_RESERVED_NAMES.test(cleaned)) {
+    cleaned = fallback;
+  }
+  return cleaned;
+}
+function sanitizeGifFilename(raw, fallback = "clip") {
+  const withoutExt = String(raw || "").replace(/\.gif$/i, "");
+  const base = sanitizeFilename(withoutExt, fallback);
+  return `${base}.gif`;
+}
+function deriveGifFilename(srcUrl, pageUrl) {
+  const candidates = [srcUrl, pageUrl].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      const url = new URL(candidate);
+      if (url.protocol === "blob:") continue;
+      const segments = url.pathname.split("/").filter(Boolean);
+      const last = segments[segments.length - 1];
+      if (last) {
+        const stem = decodeURIComponent(last).replace(/\.[a-z0-9]{1,6}$/i, "");
+        const clean = sanitizeFilename(stem, "");
+        if (clean && clean.length >= 2 && !/^(index|watch|embed|video|media)$/i.test(clean)) {
+          return `${clean}.gif`;
+        }
+      }
+      const host = url.hostname.replace(/^www\./, "").split(".")[0];
+      if (host) {
+        return `${sanitizeFilename(host, "clip")}_${Date.now().toString(36)}.gif`;
+      }
+    } catch {
+    }
+  }
+  return `clip_${Date.now().toString(36)}.gif`;
+}
+
+// src/background/offscreen-manager.ts
+var OFFSCREEN_DOCUMENT_PATH = "offscreen/offscreen.html";
+var creatingPromise = null;
+async function ensureOffscreenDocument() {
+  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
+  if (typeof chrome.runtime.getContexts === "function") {
+    const existing = await chrome.runtime.getContexts({
+      contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+      documentUrls: [offscreenUrl]
+    });
+    if (existing.length > 0) {
+      return;
+    }
+  }
+  if (creatingPromise) {
+    await creatingPromise;
+    return;
+  }
+  creatingPromise = chrome.offscreen.createDocument({
+    url: OFFSCREEN_DOCUMENT_PATH,
+    reasons: [chrome.offscreen.Reason.BLOBS],
+    justification: "Decode video frames onto an offscreen canvas and encode optimized GIF blobs."
+  }).catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes("Only a single offscreen document")) {
+      throw err;
+    }
+  }).finally(() => {
+    creatingPromise = null;
+  });
+  await creatingPromise;
+}
+
+// src/background/job-manager.ts
+function generateSecureToken(prefix) {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return `${prefix}_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+var GifJobManager = class {
+  jobs = /* @__PURE__ */ new Map();
+  pendingModals = /* @__PURE__ */ new Map();
+  pruneExpiredModalTokens() {
+    const now = Date.now();
+    for (const [token, session] of this.pendingModals) {
+      if (session.expiresAt <= now) {
+        this.pendingModals.delete(token);
+      }
+    }
+  }
+  async sendToTab(tabId, frameId, message) {
+    try {
+      return await chrome.tabs.sendMessage(tabId, message, { frameId });
+    } catch {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [frameId] },
+          files: ["content.js"]
+        });
+        return await chrome.tabs.sendMessage(tabId, message, { frameId });
+      } catch {
+        return null;
+      }
+    }
+  }
+  async sendToOffscreen(message) {
+    await ensureOffscreenDocument();
+    await chrome.runtime.sendMessage(message);
+  }
+  notifyTabProgress(tabId, frameId, update) {
+    void this.sendToTab(tabId, frameId, {
+      type: "JOB_PROGRESS_UPDATE",
+      update
+    });
+  }
+  async inspectVideoInTab(tabId, frameId, fallbackSrcUrl, pageUrl) {
+    const response = await this.sendToTab(tabId, frameId, {
+      type: "INSPECT_RIGHT_CLICKED_VIDEO",
+      fallbackSrcUrl
+    });
+    if (response && response.found) {
+      return response;
+    }
+    return {
+      found: Boolean(fallbackSrcUrl),
+      srcUrl: fallbackSrcUrl,
+      pageUrl: pageUrl ?? "",
+      duration: 0,
+      width: 640,
+      height: 360,
+      currentTime: 0,
+      isBlob: Boolean(fallbackSrcUrl?.startsWith("blob:")),
+      suggestedFilename: deriveGifFilename(fallbackSrcUrl, pageUrl)
+    };
+  }
+  /**
+   * Entry point for "Save as GIF" and "Save as GIF (Under 50MB)" context menu clicks.
+   */
+  async startInstantConversion(ctx, mode) {
+    const tabId = ctx.tab.id;
+    if (tabId === void 0) return;
+    const frameId = ctx.info.frameId ?? 0;
+    const fallbackSrc = ctx.info.srcUrl;
+    const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? "";
+    const meta = await this.inspectVideoInTab(tabId, frameId, fallbackSrc, pageUrl);
+    const { gifDefaults } = ctx.settings;
+    const maxDur = gifDefaults.maxDurationSec > 0 ? gifDefaults.maxDurationSec : void 0;
+    const duration = meta.duration > 0 ? meta.duration : void 0;
+    let endTimeSec;
+    if (duration && maxDur && duration > maxDur) {
+      endTimeSec = maxDur;
+    } else if (!duration && maxDur) {
+      endTimeSec = maxDur;
+    }
+    const capMb = Math.max(1, Math.min(500, Math.round(gifDefaults.sizeCapMb || 50)));
+    const filenameBase = meta.suggestedFilename.replace(/\.gif$/i, "");
+    const filename = mode === "capped" ? sanitizeGifFilename(`${filenameBase}_under${capMb}mb`) : sanitizeGifFilename(filenameBase);
+    const options = sanitizeGifOptions({
+      fps: gifDefaults.fps,
+      maxWidth: gifDefaults.maxWidth,
+      maxColors: gifDefaults.maxColors,
+      dither: gifDefaults.dither,
+      startTimeSec: 0,
+      endTimeSec,
+      maxBytes: mode === "capped" ? Math.round(capMb * 1024 * 1024) : void 0,
+      filename
+    });
+    await this.launchJob(tabId, frameId, meta.srcUrl ?? fallbackSrc, pageUrl, options);
+  }
+  /**
+   * Entry point for "Save as GIF (Custom...)" context menu click.
+   * Issues a single-use cryptographic token bound to this tab, frame, and inspected video URL.
+   */
+  async openCustomModal(ctx) {
+    const tabId = ctx.tab.id;
+    if (tabId === void 0) return;
+    const frameId = ctx.info.frameId ?? 0;
+    const fallbackSrc = ctx.info.srcUrl;
+    const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? "";
+    const meta = await this.inspectVideoInTab(tabId, frameId, fallbackSrc, pageUrl);
+    this.pruneExpiredModalTokens();
+    const modalToken = generateSecureToken("modal");
+    this.pendingModals.set(modalToken, {
+      token: modalToken,
+      tabId,
+      frameId,
+      srcUrl: meta.srcUrl ?? fallbackSrc,
+      pageUrl,
+      suggestedFilename: meta.suggestedFilename,
+      expiresAt: Date.now() + MODAL_TOKEN_TTL_MS
+    });
+    await this.sendToTab(tabId, frameId, {
+      type: "OPEN_CUSTOM_GIF_MODAL",
+      modalToken,
+      metadata: meta,
+      settings: ctx.settings
+    });
+  }
+  /**
+   * Validates and consumes the single-use modalToken issued by `openCustomModal`,
+   * ensuring content scripts cannot forge arbitrary conversions without a user context-menu click.
+   */
+  async startCustomJob(tabId, frameId, modalToken, rawOptions) {
+    this.pruneExpiredModalTokens();
+    if (typeof modalToken !== "string" || !modalToken) {
+      return false;
+    }
+    const session = this.pendingModals.get(modalToken);
+    if (!session || session.tabId !== tabId || session.frameId !== frameId || session.expiresAt <= Date.now()) {
+      return false;
+    }
+    this.pendingModals.delete(modalToken);
+    const sanitizedOptions = sanitizeGifOptions(rawOptions, session.suggestedFilename);
+    await this.launchJob(
+      tabId,
+      frameId,
+      session.srcUrl,
+      session.pageUrl,
+      sanitizedOptions
+    );
+    return true;
+  }
+  async launchJob(tabId, frameId, srcUrl, pageUrl, options) {
+    const jobId = generateSecureToken("job");
+    const job = {
+      jobId,
+      tabId,
+      frameId,
+      options,
+      srcUrl,
+      pageUrl,
+      triedInPageFallback: false,
+      cancelled: false
+    };
+    this.jobs.set(jobId, job);
+    const capLabel = options.maxBytes ? ` (Under ${formatBytes(options.maxBytes)})` : "";
+    this.notifyTabProgress(tabId, frameId, {
+      jobId,
+      phase: "starting",
+      percent: 2,
+      label: `Preparing GIF conversion${capLabel}...`,
+      detail: options.filename
+    });
+    if (isSafeHttpVideoUrl(srcUrl)) {
+      try {
+        const includeCredentials = isSameOriginUrl(srcUrl, pageUrl);
+        await this.sendToOffscreen({
+          type: "OFFSCREEN_CONVERT_VIDEO_URL",
+          jobId,
+          videoUrl: srcUrl,
+          includeCredentials,
+          options
+        });
+        return;
+      } catch (err) {
+        console.warn("[ContextCraft] Direct offscreen dispatch failed:", err);
+      }
+    }
+    await this.runInPageCaptureFallback(job);
+  }
+  async runInPageCaptureFallback(job) {
+    if (job.cancelled) return;
+    job.triedInPageFallback = true;
+    this.notifyTabProgress(job.tabId, job.frameId, {
+      jobId: job.jobId,
+      phase: "capturing",
+      percent: 6,
+      label: "Capturing video stream from page...",
+      detail: "Handling blob / MediaSource video"
+    });
+    const captureResp = await this.sendToTab(job.tabId, job.frameId, {
+      type: "CAPTURE_VIDEO_IN_PAGE",
+      jobId: job.jobId,
+      options: job.options,
+      fallbackSrcUrl: job.srcUrl
+    });
+    if (job.cancelled) return;
+    if (!captureResp || !captureResp.ok || !captureResp.base64Data) {
+      const errorMsg = captureResp?.error || "Could not access this video. It may be DRM-protected or blocked by the site.";
+      this.failJob(job.jobId, errorMsg);
+      return;
+    }
+    try {
+      await this.sendToOffscreen({
+        type: "OFFSCREEN_CONVERT_VIDEO_BASE64",
+        jobId: job.jobId,
+        mimeType: captureResp.mimeType || "video/webm",
+        base64Data: captureResp.base64Data,
+        options: job.options
+      });
+    } catch (err) {
+      this.failJob(
+        job.jobId,
+        err instanceof Error ? err.message : "Failed to start GIF encoder"
+      );
+    }
+  }
+  handleOffscreenProgress(update) {
+    const job = this.jobs.get(update.jobId);
+    if (!job) return;
+    if (job.cancelled && update.phase !== "cancelled") return;
+    this.notifyTabProgress(job.tabId, job.frameId, update);
+    if (update.phase === "cancelled") {
+      this.jobs.delete(job.jobId);
+    }
+  }
+  async handleOffscreenComplete(payload) {
+    const job = this.jobs.get(payload.jobId);
+    if (!job || job.cancelled) {
+      if (isExtensionOwnedBlobUrl(payload.downloadUrl, new URL(chrome.runtime.getURL("")).origin)) {
+        void this.sendToOffscreen({
+          type: "OFFSCREEN_REVOKE_URL",
+          url: payload.downloadUrl
+        }).catch(() => {
+        });
+      }
+      this.jobs.delete(payload.jobId);
+      return;
+    }
+    const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
+    if (!isExtensionOwnedBlobUrl(payload.downloadUrl, extensionOrigin)) {
+      this.failJob(job.jobId, "Blocked invalid download URL.");
+      return;
+    }
+    const safeFilename = sanitizeGifFilename(job.options.filename);
+    this.notifyTabProgress(job.tabId, job.frameId, {
+      jobId: job.jobId,
+      phase: "saving",
+      percent: 98,
+      label: "Saving GIF...",
+      detail: `${formatBytes(payload.bytes)} \xB7 ${payload.width}\xD7${payload.height}`
+    });
+    try {
+      const downloadId = await chrome.downloads.download({
+        url: payload.downloadUrl,
+        filename: safeFilename,
+        saveAs: false
+      });
+      const revokeLater = () => {
+        void this.sendToOffscreen({
+          type: "OFFSCREEN_REVOKE_URL",
+          url: payload.downloadUrl
+        }).catch(() => {
+        });
+      };
+      const onChanged = (delta) => {
+        if (delta.id === downloadId && delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
+          chrome.downloads.onChanged.removeListener(onChanged);
+          revokeLater();
+        }
+      };
+      chrome.downloads.onChanged.addListener(onChanged);
+      setTimeout(() => {
+        chrome.downloads.onChanged.removeListener(onChanged);
+        revokeLater();
+      }, 6e4);
+      await addRecentJob({
+        id: payload.jobId,
+        filename: safeFilename,
+        bytes: payload.bytes,
+        width: payload.width,
+        height: payload.height,
+        fps: payload.fps,
+        frames: payload.frames,
+        cappedToMb: payload.cappedToMb,
+        createdAt: Date.now()
+      });
+      const capBadge = payload.cappedToMb ? ` \xB7 <${payload.cappedToMb}MB` : "";
+      this.notifyTabProgress(job.tabId, job.frameId, {
+        jobId: job.jobId,
+        phase: "done",
+        percent: 100,
+        label: `Saved ${safeFilename}`,
+        detail: `${formatBytes(payload.bytes)} \xB7 ${payload.width}\xD7${payload.height} \xB7 ${payload.fps} fps${capBadge}`,
+        outputBytes: payload.bytes,
+        filename: safeFilename
+      });
+    } catch (err) {
+      this.failJob(
+        job.jobId,
+        err instanceof Error ? err.message : "Download failed"
+      );
+    } finally {
+      this.jobs.delete(job.jobId);
+    }
+  }
+  async handleOffscreenError(jobId, error) {
+    const job = this.jobs.get(jobId);
+    if (!job || job.cancelled) return;
+    if (!job.triedInPageFallback) {
+      await this.runInPageCaptureFallback(job);
+      return;
+    }
+    this.failJob(jobId, error);
+  }
+  failJob(jobId, error) {
+    const job = this.jobs.get(jobId);
+    if (!job) return;
+    this.notifyTabProgress(job.tabId, job.frameId, {
+      jobId,
+      phase: "error",
+      percent: 0,
+      label: "GIF conversion failed",
+      error
+    });
+    this.jobs.delete(jobId);
+  }
+  /**
+   * Cancels a job only when requested by the same tab that owns the job.
+   */
+  cancelJob(jobId, requestingTabId) {
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+    if (requestingTabId !== void 0 && job.tabId !== requestingTabId) {
+      return false;
+    }
+    job.cancelled = true;
+    void this.sendToTab(job.tabId, job.frameId, {
+      type: "CANCEL_IN_PAGE_CAPTURE",
+      jobId
+    });
+    void this.sendToOffscreen({
+      type: "OFFSCREEN_CANCEL_JOB",
+      jobId
+    }).catch(() => {
+    });
+    this.notifyTabProgress(job.tabId, job.frameId, {
+      jobId,
+      phase: "cancelled",
+      percent: 0,
+      label: "Conversion cancelled"
+    });
+    this.jobs.delete(jobId);
+    return true;
+  }
+};
+
+// src/background/index.ts
+var jobManager = new GifJobManager();
+var settingsWriteQueue = Promise.resolve();
+var registry = createActionRegistry({
+  videoToGif: {
+    startInstantConversion: (ctx, mode) => jobManager.startInstantConversion(ctx, mode),
+    openCustomModal: (ctx) => jobManager.openCustomModal(ctx)
+  }
+});
+async function syncMenusFromStorage() {
+  const settings = await getSettings();
+  await registry.rebuildContextMenus(settings);
+}
+chrome.runtime.onInstalled.addListener(() => {
+  void syncMenusFromStorage();
+});
+chrome.runtime.onStartup.addListener(() => {
+  void syncMenusFromStorage();
+});
+onSettingsChanged((nextSettings) => {
+  void registry.rebuildContextMenus(nextSettings);
+});
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  void (async () => {
+    const settings = await getSettings();
+    await registry.handleMenuClick(info, tab, settings);
+  })();
+});
+chrome.runtime.onMessage.addListener(
+  (rawMessage, sender, sendResponse) => {
+    if (!rawMessage || typeof rawMessage !== "object") return false;
+    const runtimeId = chrome.runtime.id;
+    if (!isExtensionOwnSender(sender, runtimeId)) {
+      return false;
+    }
+    const popupPrefix = chrome.runtime.getURL("popup/");
+    const offscreenUrl = chrome.runtime.getURL("offscreen/offscreen.html");
+    switch (rawMessage.type) {
+      case "CONTEXT_TARGET_HINT": {
+        if (sender.tab?.id === void 0) return false;
+        void registry.setOverlayVideoMenuVisible(Boolean(rawMessage.hasOverlayVideo));
+        return false;
+      }
+      case "START_CUSTOM_GIF_JOB": {
+        const tabId = sender.tab?.id;
+        const frameId = sender.frameId ?? 0;
+        if (tabId === void 0) {
+          sendResponse({ ok: false, error: "Invalid sender" });
+          return false;
+        }
+        void jobManager.startCustomJob(tabId, frameId, rawMessage.modalToken, rawMessage.options).then((ok) => sendResponse({ ok }));
+        return true;
+      }
+      case "CANCEL_JOB": {
+        const tabId = sender.tab?.id;
+        if (tabId === void 0) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        const ok = jobManager.cancelJob(rawMessage.jobId, tabId);
+        sendResponse({ ok });
+        return false;
+      }
+      case "GET_POPUP_STATE": {
+        if (!isPopupSender(sender, runtimeId, popupPrefix)) {
+          return false;
+        }
+        void (async () => {
+          const [settings, recentJobs] = await Promise.all([
+            getSettings(),
+            getRecentJobs()
+          ]);
+          const response = {
+            settings,
+            actions: registry.getDescriptors(settings),
+            recentJobs
+          };
+          sendResponse(response);
+        })();
+        return true;
+      }
+      case "UPDATE_SETTINGS": {
+        if (!isPopupSender(sender, runtimeId, popupPrefix)) {
+          return false;
+        }
+        settingsWriteQueue = settingsWriteQueue.catch(() => {
+        }).then(async () => {
+          const updated = await saveSettings(rawMessage.patch);
+          await registry.rebuildContextMenus(updated);
+          sendResponse({
+            settings: updated,
+            actions: registry.getDescriptors(updated)
+          });
+        });
+        return true;
+      }
+      case "RESET_SETTINGS": {
+        if (!isPopupSender(sender, runtimeId, popupPrefix)) {
+          return false;
+        }
+        settingsWriteQueue = settingsWriteQueue.catch(() => {
+        }).then(async () => {
+          const fresh = await resetSettings();
+          await registry.rebuildContextMenus(fresh);
+          sendResponse({
+            settings: fresh,
+            actions: registry.getDescriptors(fresh)
+          });
+        });
+        return true;
+      }
+      case "OFFSCREEN_JOB_PROGRESS": {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        jobManager.handleOffscreenProgress(rawMessage.update);
+        return false;
+      }
+      case "OFFSCREEN_JOB_COMPLETE": {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        void jobManager.handleOffscreenComplete(rawMessage);
+        return false;
+      }
+      case "OFFSCREEN_JOB_ERROR": {
+        if (!isOffscreenSender(sender, runtimeId, offscreenUrl)) {
+          return false;
+        }
+        void jobManager.handleOffscreenError(rawMessage.jobId, rawMessage.error);
+        return false;
+      }
+      default:
+        return false;
+    }
+  }
+);
