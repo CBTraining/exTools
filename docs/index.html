@@ -1,0 +1,2892 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>exTools | Minimal local right-click and drop tools for Chrome</title>
+  <meta
+    name="description"
+    content="Convert videos to gif (including under 50mb, trim, speed, reverse, and boomerang), grab frames, stack draggable png images across tabs, clean tracking links, and sample screen colors. 100% local in Chrome."
+  />
+  <meta name="theme-color" content="#050506" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23a3e635'/%3E%3Cstop offset='52%25' stop-color='%232dd4bf'/%3E%3Cstop offset='100%25' stop-color='%23a855f7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='6' y='6' width='116' height='116' rx='28' fill='url(%23g)'/%3E%3Cg transform='translate(64 64) rotate(-45)'%3E%3Crect x='-40' y='-10' width='52' height='20' rx='10' fill='%230c0e11'/%3E%3Cpath d='M10-24A24 24 0 1 0 10 24A24 24 0 0 0 34 6L21 6A9 9 0 0 1 12-3L12-3A9 9 0 0 1 21-12L34-12A24 24 0 0 0 10-24Z' fill='%230c0e11'/%3E%3C/g%3E%3C/svg%3E"
+  />
+  <style>
+    :root {
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --bg-page: #050506;
+      --bg-surface: rgba(0, 0, 0, 0.9);
+      --bg-elevated: rgba(255, 255, 255, 0.038);
+      --bg-elevated-2: rgba(255, 255, 255, 0.065);
+      --border-subtle: rgba(255, 255, 255, 0.11);
+      --border-strong: rgba(255, 255, 255, 0.22);
+      --text-primary: #ffffff;
+      --text-secondary: rgba(255, 255, 255, 0.7);
+      --text-muted: rgba(255, 255, 255, 0.5);
+      --lime: #a3e635;
+      --teal: #2dd4bf;
+      --purple: #a855f7;
+      --grad-accent: linear-gradient(135deg, #a3e635 0%, #2dd4bf 100%);
+      --grad-progress: linear-gradient(90deg, #a3e635 0%, #2dd4bf 52%, #a855f7 100%);
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      box-shadow: none !important;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 520px at 14% -6%, rgba(163, 230, 53, 0.08), transparent 62%),
+        radial-gradient(840px 500px at 88% 4%, rgba(45, 212, 191, 0.08), transparent 60%),
+        radial-gradient(760px 440px at 50% 100%, rgba(168, 85, 247, 0.06), transparent 65%),
+        var(--bg-page);
+      color: var(--text-primary);
+      font-size: 15px;
+      line-height: 1.55;
+      overflow-x: hidden;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button,
+    input {
+      font-family: inherit;
+    }
+
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(45, 212, 191, 0.55);
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Navigation */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(5, 5, 6, 0.84);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 66px;
+      gap: 20px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 650;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    .nav-links a {
+      transition: color 0.16s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--text-primary);
+    }
+
+    .nav-cta-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Buttons */
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      border: none;
+      background: var(--grad-accent);
+      color: #07090b;
+      font-size: 13.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      transition: filter 0.16s ease, transform 0.12s ease;
+      white-space: nowrap;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.07);
+    }
+
+    .btn-primary:active {
+      transform: scale(0.97);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-primary);
+      font-size: 13.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+      white-space: nowrap;
+    }
+
+    .btn-secondary:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:active {
+      transform: scale(0.97);
+    }
+
+    .btn-lg {
+      padding: 12px 22px;
+      font-size: 14.5px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 76px 0 88px;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.08fr);
+      gap: 54px;
+      align-items: center;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(36px, 5vw, 54px);
+      line-height: 1.06;
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      color: var(--text-primary);
+    }
+
+    .hero-lead {
+      margin: 20px 0 0;
+      max-width: 490px;
+      font-size: 16.5px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-top: 28px;
+    }
+
+    .store-meta {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .store-meta span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .meta-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--teal);
+      display: inline-block;
+    }
+
+    /* Interactive Hero Browser Stage */
+    .stage-shell {
+      position: relative;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+
+    .stage-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.025);
+      gap: 12px;
+    }
+
+    .window-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .window-dots i {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.16);
+      display: block;
+    }
+
+    .url-bar {
+      flex: 1;
+      max-width: 260px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stage-hint-btn {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 550;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .stage-hint-btn:hover {
+      background: rgba(255, 255, 255, 0.11);
+      border-color: rgba(45, 212, 191, 0.5);
+    }
+
+    .hero-viewport {
+      position: relative;
+      height: 356px;
+      padding: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(380px 220px at 50% 48%, rgba(45, 212, 191, 0.08), transparent 72%),
+        #07080a;
+      user-select: none;
+      cursor: context-menu;
+      overflow: hidden;
+    }
+
+    .mock-video {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 13px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #0b0d10;
+      overflow: hidden;
+    }
+
+    .mock-video canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .video-controls-bar {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 11px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.78);
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+
+    .video-scrubber {
+      flex: 1;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.15);
+      overflow: hidden;
+    }
+
+    .video-scrubber-fill {
+      height: 100%;
+      width: 38%;
+      border-radius: 999px;
+      background: var(--grad-accent);
+      animation: scrub-loop 6s linear infinite;
+    }
+
+    @keyframes scrub-loop {
+      0% { width: 8%; }
+      100% { width: 96%; }
+    }
+
+    /* Simulated exTools Context Menu */
+    .sim-menu {
+      position: absolute;
+      top: 56px;
+      left: 34px;
+      width: 262px;
+      padding: 6px;
+      border-radius: 13px;
+      background: rgba(0, 0, 0, 0.92);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      z-index: 10;
+      opacity: 0;
+      transform: translateY(-6px) scale(0.97);
+      pointer-events: none;
+      transition: opacity 0.18s var(--ease-out), transform 0.18s var(--ease-out);
+    }
+
+    .sim-menu.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .sim-menu-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 8px 7px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .sim-menu-head svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+    }
+
+    .sim-menu-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 7px 9px;
+      border-radius: 8px;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      transition: background 0.12s ease;
+    }
+
+    .sim-menu-item:hover,
+    .sim-menu-item.highlight {
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .sim-menu-tag {
+      font-size: 10.5px;
+      color: var(--teal);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Simulated Floating Progress Toast */
+    .sim-toast {
+      position: absolute;
+      right: 16px;
+      bottom: 16px;
+      width: 266px;
+      padding: 11px 13px;
+      border-radius: 13px;
+      background: rgba(0, 0, 0, 0.92);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      z-index: 12;
+      opacity: 0;
+      transform: translateY(10px) scale(0.97);
+      pointer-events: none;
+      transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out);
+    }
+
+    .sim-toast.visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .sim-toast-top {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .sim-toast-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sim-toast-icon svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .sim-toast-brand {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .sim-toast-label {
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sim-toast-detail {
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .progress-track {
+      flex: 1;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--grad-progress);
+      background-size: 180% 100%;
+      transition: width 0.22s var(--ease-out);
+      animation: bar-flow 2s linear infinite;
+    }
+
+    @keyframes bar-flow {
+      0% { background-position: 0% 50%; }
+      100% { background-position: 180% 50%; }
+    }
+
+    .progress-pct {
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--teal);
+      min-width: 30px;
+      text-align: right;
+    }
+
+    .stage-hairline {
+      height: 2px;
+      width: 100%;
+      background: var(--grad-progress);
+    }
+
+    /* Section framing */
+    .section {
+      padding: 84px 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .section-head {
+      max-width: 620px;
+      margin-bottom: 44px;
+    }
+
+    .section-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text-secondary);
+      margin-bottom: 10px;
+    }
+
+    .section-kicker svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+    }
+
+    .section h2 {
+      margin: 0;
+      font-size: clamp(26px, 3.6vw, 38px);
+      line-height: 1.14;
+      font-weight: 680;
+      letter-spacing: -0.03em;
+      color: var(--text-primary);
+    }
+
+    .section-sub {
+      margin: 12px 0 0;
+      font-size: 15.5px;
+      color: var(--text-secondary);
+      line-height: 1.6;
+    }
+
+    /* Feature Showcase Rows */
+    .feature-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    .showcase-card {
+      display: grid;
+      grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+      gap: 36px;
+      align-items: center;
+      padding: 32px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      transition: border-color 0.2s ease;
+    }
+
+    .showcase-card:hover {
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+
+    .showcase-card.reverse {
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+    }
+
+    .showcase-card.reverse .showcase-copy {
+      order: 2;
+    }
+
+    .showcase-card.reverse .showcase-demo {
+      order: 1;
+    }
+
+    .showcase-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .icon-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .icon-badge svg {
+      width: 17px;
+      height: 17px;
+      display: block;
+    }
+
+    .showcase-copy h3 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .showcase-copy p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+      line-height: 1.62;
+    }
+
+    .feature-bullets {
+      list-style: none;
+      padding: 0;
+      margin: 18px 0 0;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .feature-bullets li {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      font-size: 13.5px;
+      color: rgba(255, 255, 255, 0.84);
+    }
+
+    .feature-bullets svg {
+      width: 15px;
+      height: 15px;
+      margin-top: 3px;
+      flex-shrink: 0;
+    }
+
+    /* Interactive Demo Surface */
+    .demo-panel {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 16px;
+      padding: 18px;
+    }
+
+    /* Demo 1: GIF Speed / Reverse / Boomerang Playground */
+    .gif-preview-frame {
+      position: relative;
+      height: 156px;
+      border-radius: 11px;
+      background: #0a0c0f;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+
+    .gif-preview-frame canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .gif-overlay-stat {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      font-size: 11px;
+      font-weight: 550;
+      font-variant-numeric: tabular-nums;
+      color: var(--teal);
+    }
+
+    .control-group {
+      margin-bottom: 11px;
+    }
+
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip {
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: rgba(255, 255, 255, 0.04);
+      color: rgba(255, 255, 255, 0.82);
+      border-radius: 9px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    }
+
+    .chip:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: rgba(255, 255, 255, 0.26);
+      color: #ffffff;
+    }
+
+    .chip:active {
+      transform: scale(0.96);
+    }
+
+    .chip.active {
+      background: var(--grad-accent);
+      border-color: transparent;
+      color: #07090b;
+      font-weight: 650;
+    }
+
+    .est-strip {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .est-strip .est-size {
+      font-weight: 650;
+      color: var(--teal);
+    }
+
+    /* Demo 2: Persistent PNG Stack Across Tabs */
+    .tab-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      flex-wrap: wrap;
+    }
+
+    .tab-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tab-pill {
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .tab-pill.active {
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.24);
+      color: var(--text-primary);
+    }
+
+    .dock-stage-area {
+      position: relative;
+      min-height: 244px;
+      border-radius: 12px;
+      background: #080a0d;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 14px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      overflow: hidden;
+    }
+
+    .mock-tab-content {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .mock-tab-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .mock-tab-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .copy-sample-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 4px;
+    }
+
+    .dock-card {
+      width: 224px;
+      flex-shrink: 0;
+      background: rgba(0, 0, 0, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 14px;
+      overflow: hidden;
+      transition: transform 0.2s var(--ease-out), opacity 0.2s ease;
+    }
+
+    .dock-card.swiped {
+      transform: translateX(48px);
+      opacity: 0;
+    }
+
+    .dock-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px 5px;
+      gap: 6px;
+      cursor: grab;
+      user-select: none;
+    }
+
+    .dock-head-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .dock-count {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(45, 212, 191, 0.12);
+      border: 1px solid rgba(45, 212, 191, 0.28);
+      color: var(--teal);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dock-x {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.78);
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dock-x:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+
+    .dock-preview {
+      margin: 0 9px;
+      height: 104px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      background-image:
+        linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+      background-size: 12px 12px;
+      background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+    }
+
+    .dock-preview-art {
+      width: 72%;
+      height: 72%;
+      border-radius: 9px;
+      transition: transform 0.2s var(--ease-out);
+    }
+
+    .dock-preview:hover .dock-preview-art {
+      transform: scale(1.05);
+    }
+
+    .dock-badge {
+      position: absolute;
+      bottom: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 10px;
+      color: rgba(255, 255, 255, 0.9);
+    }
+
+    .dock-meta {
+      padding: 7px 9px 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .dock-fname {
+      font-size: 11px;
+      font-weight: 550;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dock-fstats {
+      font-size: 10px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dock-strip {
+      display: flex;
+      gap: 5px;
+      padding: 0 9px 8px;
+    }
+
+    .dock-mini {
+      width: 34px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 0;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .dock-mini:hover {
+      transform: translateY(-1px);
+    }
+
+    .dock-mini.active {
+      border-color: var(--teal);
+    }
+
+    .dock-empty-state {
+      width: 224px;
+      padding: 18px 14px;
+      border-radius: 14px;
+      border: 1px dashed rgba(255, 255, 255, 0.16);
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Demo 3: Floating Drag-and-Drop Converter */
+    .drop-sim-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .draggable-files {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .file-tile {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      cursor: grab;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+      text-align: left;
+      color: var(--text-primary);
+    }
+
+    .file-tile:hover {
+      border-color: rgba(45, 212, 191, 0.45);
+      background: rgba(255, 255, 255, 0.07);
+      transform: translateY(-1px);
+    }
+
+    .file-tile:active {
+      cursor: grabbing;
+      transform: scale(0.98);
+    }
+
+    .file-tile-name {
+      font-size: 12.5px;
+      font-weight: 550;
+    }
+
+    .file-tile-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .drop-tray {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .drop-target {
+      background: rgba(0, 0, 0, 0.9);
+      border: 1.5px dashed rgba(255, 255, 255, 0.22);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: border-color 0.16s ease, transform 0.16s var(--ease-out);
+      cursor: pointer;
+    }
+
+    .drop-target.over,
+    .drop-target:hover {
+      border-style: solid;
+      border-color: var(--teal);
+      transform: scale(1.015);
+    }
+
+    .drop-target.compress.over,
+    .drop-target.compress:hover {
+      border-color: var(--purple);
+    }
+
+    .drop-target-inner {
+      padding: 13px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .drop-target-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .drop-target-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .drop-status {
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(0, 0, 0, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Demo 4: Quick Tools (Cleaner + Color Picker) */
+    .quick-tools-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+
+    .tool-card {
+      padding: 26px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .tool-card h3 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .tool-card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .url-input-wrap {
+      display: flex;
+      gap: 8px;
+    }
+
+    .text-input {
+      flex: 1;
+      min-width: 0;
+      background: rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      padding: 9px 11px;
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    .text-input:focus {
+      border-color: var(--teal);
+    }
+
+    .clean-result-box {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .clean-result-url {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--teal);
+      word-break: break-all;
+    }
+
+    .removed-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .removed-tag {
+      font-size: 10.5px;
+      font-family: var(--font-mono);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-muted);
+      text-decoration: line-through;
+    }
+
+    .color-palette-board {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+    }
+
+    .sample-tile {
+      height: 52px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      cursor: crosshair;
+      transition: transform 0.14s var(--ease-out), border-color 0.14s ease;
+    }
+
+    .sample-tile:hover {
+      transform: scale(1.06);
+      border-color: #ffffff;
+    }
+
+    .swatch-history {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .swatch-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px 5px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .swatch-chip:hover {
+      border-color: var(--teal);
+      background: rgba(255, 255, 255, 0.09);
+    }
+
+    .swatch-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    /* Privacy & Performance Grid */
+    .trust-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .trust-card {
+      padding: 24px;
+      border-radius: 18px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .trust-card h3 {
+      margin: 14px 0 8px;
+      font-size: 17px;
+      font-weight: 640;
+      letter-spacing: -0.015em;
+    }
+
+    .trust-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      line-height: 1.6;
+    }
+
+    /* Final CTA Banner */
+    .cta-box {
+      padding: 46px 36px;
+      border-radius: 22px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 28px;
+      flex-wrap: wrap;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .cta-box::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--grad-progress);
+    }
+
+    .cta-box h2 {
+      margin: 0;
+      font-size: clamp(24px, 3vw, 32px);
+      font-weight: 680;
+      letter-spacing: -0.025em;
+    }
+
+    .cta-box p {
+      margin: 8px 0 0;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+      max-width: 520px;
+    }
+
+    .cta-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* Footer */
+    .footer {
+      padding: 36px 0 48px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .footer-links a:hover {
+      color: var(--text-primary);
+    }
+
+    /* Floating Status Banner (for Chrome Web Store pending notice & copy confirmation) */
+    .page-notice {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 80;
+      max-width: 340px;
+      padding: 12px 15px;
+      border-radius: 13px;
+      background: rgba(0, 0, 0, 0.92);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      font-size: 12.5px;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out);
+    }
+
+    .page-notice.show {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    .page-notice-title {
+      font-weight: 600;
+      margin-bottom: 2px;
+    }
+
+    .page-notice-sub {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Reveal animation */
+    .reveal {
+      opacity: 0;
+      transform: translateY(14px);
+      transition: opacity 0.55s var(--ease-out), transform 0.55s var(--ease-out);
+    }
+
+    .reveal.in {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Responsive */
+    @media (max-width: 920px) {
+      .hero-grid,
+      .showcase-card,
+      .showcase-card.reverse,
+      .quick-tools-grid,
+      .trust-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .showcase-card.reverse .showcase-copy,
+      .showcase-card.reverse .showcase-demo {
+        order: initial;
+      }
+
+      .hero {
+        padding: 48px 0 64px;
+      }
+
+      .nav-links {
+        display: none;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .container {
+        padding: 0 16px;
+      }
+
+      .showcase-card {
+        padding: 20px;
+      }
+
+      .dock-stage-area {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .dock-card,
+      .dock-empty-state {
+        width: 100%;
+      }
+
+      .draggable-files,
+      .drop-tray {
+        grid-template-columns: 1fr;
+      }
+
+      .cta-box {
+        padding: 28px 20px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation: none !important;
+        transition: none !important;
+      }
+      .reveal {
+        opacity: 1;
+        transform: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" id="nav-brand">
+        <svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true">
+          <defs>
+            <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#a3e635" />
+              <stop offset="52%" stop-color="#2dd4bf" />
+              <stop offset="100%" stop-color="#a855f7" />
+            </linearGradient>
+          </defs>
+          <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#brand-grad)" />
+          <g transform="translate(64 64) rotate(-45)">
+            <rect x="-40" y="-10" width="52" height="20" rx="10" fill="#0c0e11" />
+            <path d="M10-24A24 24 0 1 0 10 24A24 24 0 0 0 34 6L21 6A9 9 0 0 1 12-3L12-3A9 9 0 0 1 21-12L34-12A24 24 0 0 0 10-24Z" fill="#0c0e11" />
+          </g>
+        </svg>
+        <span>exTools</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#quick-tools">Quick tools</a>
+        <a href="#privacy">Privacy</a>
+      </nav>
+
+      <div class="nav-cta-group">
+        <button type="button" class="btn-primary store-cta" id="nav-store-cta">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" stroke="#07090b" stroke-width="1.8" />
+            <circle cx="10" cy="10" r="3" fill="#07090b" />
+            <path d="M10 7H17M7.4 11.5L4 5.6M12.6 11.5L9.2 17.4" stroke="#07090b" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+          <span class="store-cta-label">Add to Chrome</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <h1>Right-click tools that run locally, right where you work.</h1>
+          <p class="hero-lead">
+            Convert videos to gif (including under 50mb), grab crisp video frames, stack draggable png images across tabs, drop files to compress, strip link trackers, and sample colors. Built for Chrome with GPU and Web Worker acceleration.
+          </p>
+
+          <div class="hero-actions">
+            <button type="button" class="btn-primary btn-lg store-cta" id="hero-store-cta">
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.5" stroke="#07090b" stroke-width="1.8" />
+                <circle cx="10" cy="10" r="3" fill="#07090b" />
+                <path d="M10 7H17M7.4 11.5L4 5.6M12.6 11.5L9.2 17.4" stroke="#07090b" stroke-width="1.7" stroke-linecap="round" />
+              </svg>
+              <span class="store-cta-label">Add to Chrome</span>
+            </button>
+            <a href="#features" class="btn-secondary btn-lg" id="hero-demo-btn">Explore interactive demos</a>
+          </div>
+
+          <div class="store-meta">
+            <span><i class="meta-dot"></i><span id="store-status-note">Chrome Web Store review in progress</span></span>
+            <span>Manifest V3</span>
+            <span>100% local compute</span>
+          </div>
+        </div>
+
+        <!-- Live Interactive Right-Click Browser Demo -->
+        <div class="stage-shell" id="hero-stage">
+          <div class="stage-topbar">
+            <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="url-bar">right-click the video below</div>
+            <button type="button" class="stage-hint-btn" id="hero-trigger-menu">Simulate right-click</button>
+          </div>
+
+          <div class="hero-viewport" id="hero-viewport" title="Right-click anywhere on this video">
+            <div class="mock-video">
+              <canvas id="hero-canvas" width="520" height="320"></canvas>
+              <div class="video-controls-bar">
+                <span>0:04 / 0:12</span>
+                <div class="video-scrubber"><div class="video-scrubber-fill"></div></div>
+                <span>1080p</span>
+              </div>
+            </div>
+
+            <div class="sim-menu open" id="hero-menu" role="menu" aria-label="exTools right-click menu demo">
+              <div class="sim-menu-head">
+                <svg viewBox="0 0 128 128" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="m-grad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#a3e635" />
+                      <stop offset="52%" stop-color="#2dd4bf" />
+                      <stop offset="100%" stop-color="#a855f7" />
+                    </linearGradient>
+                  </defs>
+                  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#m-grad)" />
+                  <g transform="translate(64 64) rotate(-45)">
+                    <rect x="-40" y="-10" width="52" height="20" rx="10" fill="#0c0e11" />
+                    <path d="M10-24A24 24 0 1 0 10 24A24 24 0 0 0 34 6L21 6A9 9 0 0 1 12-3L12-3A9 9 0 0 1 21-12L34-12A24 24 0 0 0 10-24Z" fill="#0c0e11" />
+                  </g>
+                </svg>
+                <span>exTools</span>
+              </div>
+              <button type="button" class="sim-menu-item" data-hero-action="gif">
+                <span>Save as gif</span>
+                <span class="sim-menu-tag">15 fps</span>
+              </button>
+              <button type="button" class="sim-menu-item highlight" data-hero-action="capped">
+                <span>Save as gif (under 50mb)</span>
+                <span class="sim-menu-tag">auto-fit</span>
+              </button>
+              <button type="button" class="sim-menu-item" data-hero-action="custom">
+                <span>Save as gif (custom...)</span>
+                <span class="sim-menu-tag">trim</span>
+              </button>
+              <button type="button" class="sim-menu-item" data-hero-action="frame">
+                <span>Grab video frame as png</span>
+                <span class="sim-menu-tag">dock</span>
+              </button>
+            </div>
+
+            <div class="sim-toast" id="hero-toast" aria-live="polite">
+              <div class="sim-toast-top">
+                <div class="sim-toast-icon" id="hero-toast-icon"></div>
+                <div style="min-width:0;flex:1">
+                  <div class="sim-toast-brand" id="hero-toast-cat">exTools · gif</div>
+                  <div class="sim-toast-label" id="hero-toast-label">Encoding gif (18/24)</div>
+                </div>
+              </div>
+              <div class="sim-toast-detail" id="hero-toast-detail">640×360 · 15 fps · gpu · 4 workers</div>
+              <div class="progress-row" id="hero-toast-prog-row">
+                <div class="progress-track"><div class="progress-fill" id="hero-toast-fill"></div></div>
+                <div class="progress-pct" id="hero-toast-pct">0%</div>
+              </div>
+            </div>
+          </div>
+          <div class="stage-hairline"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="k-grad-1" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#a3e635" />
+                  <stop offset="100%" stop-color="#2dd4bf" />
+                </linearGradient>
+              </defs>
+              <path d="M6.2 4.6L15.4 10L6.2 15.4V4.6Z" stroke="url(#k-grad-1)" stroke-width="1.7" stroke-linejoin="round" />
+            </svg>
+            <span>Try every tool live</span>
+          </div>
+          <h2>Built to remove everyday browser friction.</h2>
+          <p class="section-sub">
+            Every demo below mirrors the real interface inside exTools. Click through the controls to see how fast local workflows feel when there is nothing to upload.
+          </p>
+        </div>
+
+        <div class="feature-stack">
+          <!-- Feature 1: Video to GIF Studio -->
+          <article class="showcase-card reveal" id="feature-gif">
+            <div class="showcase-copy">
+              <div class="showcase-title-row">
+                <div class="icon-badge">
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="f-grad-1" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#a3e635" />
+                        <stop offset="100%" stop-color="#2dd4bf" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M6.2 4.6L15.4 10L6.2 15.4V4.6Z" stroke="url(#f-grad-1)" stroke-width="1.7" stroke-linejoin="round" />
+                  </svg>
+                </div>
+                <h3>Video to gif, tuned your way</h3>
+              </div>
+              <p>
+                Right-click any video on the web, even when hidden behind transparent player overlays. Save instantly, enforce a strict under-50mb cap for Discord or GitHub, or open the custom overlay to trim, adjust speed, reverse, or boomerang.
+              </p>
+              <ul class="feature-bullets">
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>WebGL2 GPU downscaling + 4x4 Bayer dithering with parallel Web Workers</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Adaptive multi-pass size optimizer fits under 50mb (customizable 1 to 500mb)</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Grab the exact current paused frame as a lossless png in one click</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="showcase-demo">
+              <div class="demo-panel">
+                <div class="gif-preview-frame">
+                  <canvas id="gif-demo-canvas" width="460" height="160"></canvas>
+                  <div class="gif-overlay-stat" id="gif-live-badge">1x · Normal</div>
+                </div>
+
+                <div class="control-group">
+                  <div class="control-label"><span>Speed</span><span>Live preview</span></div>
+                  <div class="chip-row" id="speed-chips">
+                    <button type="button" class="chip" data-speed="0.5">0.5x</button>
+                    <button type="button" class="chip active" data-speed="1">1x</button>
+                    <button type="button" class="chip" data-speed="1.5">1.5x</button>
+                    <button type="button" class="chip" data-speed="2">2x</button>
+                  </div>
+                </div>
+
+                <div class="control-group">
+                  <div class="control-label"><span>Playback</span><span>O(1) streaming RAM</span></div>
+                  <div class="chip-row" id="mode-chips">
+                    <button type="button" class="chip active" data-mode="normal">Normal</button>
+                    <button type="button" class="chip" data-mode="reverse">Reverse</button>
+                    <button type="button" class="chip" data-mode="boomerang">Boomerang</button>
+                  </div>
+                </div>
+
+                <div class="control-group" style="margin-bottom:0">
+                  <div class="control-label"><span>File size cap</span><span>Adaptive optimizer</span></div>
+                  <div class="chip-row" id="cap-chips">
+                    <button type="button" class="chip" data-cap="0">No limit</button>
+                    <button type="button" class="chip" data-cap="10">&lt; 10 mb</button>
+                    <button type="button" class="chip active" data-cap="50">&lt; 50 mb</button>
+                  </div>
+                </div>
+
+                <div class="est-strip">
+                  <span id="gif-est-meta" style="color:var(--text-secondary)">4.0s · 640×360 · 15 fps</span>
+                  <span class="est-size" id="gif-est-size">~4.12 mb</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Feature 2: Persistent PNG Stack -->
+          <article class="showcase-card reverse reveal" id="feature-dock">
+            <div class="showcase-copy">
+              <div class="showcase-title-row">
+                <div class="icon-badge">
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="f-grad-2" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#a3e635" />
+                        <stop offset="100%" stop-color="#2dd4bf" />
+                      </linearGradient>
+                    </defs>
+                    <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" stroke="url(#f-grad-2)" stroke-width="1.7" />
+                    <circle cx="7" cy="7.8" r="1.3" fill="url(#f-grad-2)" />
+                    <path d="M4.5 14L8.2 10.4L10.8 12.8L13.2 10.6L16 14" stroke="url(#f-grad-2)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </div>
+                <h3>Draggable png stack across tabs</h3>
+              </div>
+              <p>
+                Copy any image in Chrome (right-click "Copy image as png" or Ctrl/Cmd+C) and exTools pre-converts WebP, AVIF, JPG, GIF, or SVG into lossless png. A compact thumbnail stays pinned at the top right as you switch tabs so you can drag it straight into Discord, Slack, Figma, or Gmail.
+              </p>
+              <ul class="feature-bullets">
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Stacks up to 5 recent pngs; swipe away or click × when finished</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Also right-click any web image to Save image as png or Save image as jpg</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Strictly in-Chrome copy detection with zero OS clipboard reading</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="showcase-demo">
+              <div class="demo-panel">
+                <div class="tab-bar">
+                  <div class="tab-pills" id="mock-tabs">
+                    <button type="button" class="tab-pill active" data-tab="0">Tab 1 · Gallery</button>
+                    <button type="button" class="tab-pill" data-tab="1">Tab 2 · Discord</button>
+                    <button type="button" class="tab-pill" data-tab="2">Tab 3 · Docs</button>
+                  </div>
+                  <button type="button" class="stage-hint-btn" id="add-stack-btn">+ Copy sample image</button>
+                </div>
+
+                <div class="dock-stage-area">
+                  <div class="mock-tab-content">
+                    <div class="mock-tab-title" id="mock-tab-title">Browsing images on Tab 1</div>
+                    <div class="mock-tab-sub" id="mock-tab-sub">
+                      Switch tabs above and watch your png stack follow you cleanly until you close it.
+                    </div>
+                    <div class="copy-sample-row">
+                      <button type="button" class="chip" id="stack-copy-webp">Copy .webp</button>
+                      <button type="button" class="chip" id="stack-copy-avif">Copy .avif</button>
+                      <button type="button" class="chip" id="stack-copy-frame">Grab frame</button>
+                    </div>
+                  </div>
+
+                  <div id="dock-mount"></div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Feature 3: Floating Drag-and-Drop Converter -->
+          <article class="showcase-card reveal" id="feature-drop">
+            <div class="showcase-copy">
+              <div class="showcase-title-row">
+                <div class="icon-badge">
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="f-grad-3" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#a3e635" />
+                        <stop offset="100%" stop-color="#2dd4bf" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M10 3.5V12.2M10 12.2L6.6 8.8M10 12.2L13.4 8.8" stroke="url(#f-grad-3)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M4 13.8V15.2C4 16 4.6 16.5 5.4 16.5H14.6C15.4 16.5 16 16 16 15.2V13.8" stroke="url(#f-grad-3)" stroke-width="1.8" stroke-linecap="round" />
+                  </svg>
+                </div>
+                <h3>Drag local files straight into Chrome</h3>
+              </div>
+              <p>
+                Dragging a video or image file over your browser window slides up a non-blocking drop zone at the bottom center. Drop a video to auto-convert to an original-size gif under 50mb, or drop an image to convert to png or compress under your mb limit.
+              </p>
+              <ul class="feature-bullets">
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Chunked streaming handles large .mp4, .mov, .webm, and .mkv files smoothly</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Dropped images can convert straight to lossless png and land in your dock</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Adaptive image compressor preserves transparency with WebP or saves photos as jpg</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="showcase-demo">
+              <div class="demo-panel drop-sim-wrap">
+                <div class="control-label" style="margin-bottom:0">
+                  <span>Drag a sample file onto either zone (or click a zone)</span>
+                </div>
+
+                <div class="draggable-files">
+                  <button type="button" class="file-tile" draggable="true" data-sample-file="video" id="drag-sample-video">
+                    <div class="icon-badge" style="width:30px;height:30px;border-radius:8px">
+                      <svg viewBox="0 0 20 20" fill="none"><path d="M6.5 4.8L15 10L6.5 15.2V4.8Z" stroke="#a3e635" stroke-width="1.7" stroke-linejoin="round"/></svg>
+                    </div>
+                    <div>
+                      <div class="file-tile-name">gameplay_clip.mp4</div>
+                      <div class="file-tile-meta">64.2 mb · 1080p</div>
+                    </div>
+                  </button>
+
+                  <button type="button" class="file-tile" draggable="true" data-sample-file="image" id="drag-sample-image">
+                    <div class="icon-badge" style="width:30px;height:30px;border-radius:8px">
+                      <svg viewBox="0 0 20 20" fill="none"><rect x="3" y="4" width="14" height="12" rx="2" stroke="#2dd4bf" stroke-width="1.7"/><circle cx="7.5" cy="8" r="1.2" fill="#2dd4bf"/></svg>
+                    </div>
+                    <div>
+                      <div class="file-tile-name">hero_banner.webp</div>
+                      <div class="file-tile-meta">14.8 mb · 3840×2160</div>
+                    </div>
+                  </button>
+                </div>
+
+                <div class="drop-tray">
+                  <div class="drop-target" id="drop-zone-convert" role="button" tabindex="0">
+                    <div class="drop-target-inner">
+                      <div class="icon-badge" style="width:32px;height:32px;border-radius:9px">
+                        <svg viewBox="0 0 20 20" fill="none"><path d="M10 3.5V12.2M10 12.2L6.6 8.8M10 12.2L13.4 8.8" stroke="#a3e635" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 13.8V15.2C4 16 4.6 16.5 5.4 16.5H14.6C15.4 16.5 16 16 16 15.2V13.8" stroke="#2dd4bf" stroke-width="1.8" stroke-linecap="round"/></svg>
+                      </div>
+                      <div>
+                        <div class="drop-target-title">Drop video or image</div>
+                        <div class="drop-target-sub">Video → gif · Image → png</div>
+                      </div>
+                    </div>
+                    <div class="stage-hairline"></div>
+                  </div>
+
+                  <div class="drop-target compress" id="drop-zone-compress" role="button" tabindex="0">
+                    <div class="drop-target-inner">
+                      <div class="icon-badge" style="width:32px;height:32px;border-radius:9px">
+                        <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 5.5L8.5 9.5M8.5 9.5H5.5M8.5 9.5V6.5" stroke="#2dd4bf" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.5 14.5L11.5 10.5M11.5 10.5H14.5M11.5 10.5V13.5" stroke="#a855f7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </div>
+                      <div>
+                        <div class="drop-target-title">Compress image (&lt;10mb)</div>
+                        <div class="drop-target-sub">Auto-shrink locally</div>
+                      </div>
+                    </div>
+                    <div class="stage-hairline"></div>
+                  </div>
+                </div>
+
+                <div class="drop-status" id="drop-status">
+                  <div id="drop-status-text">Ready: drag a file above or click a target to simulate conversion.</div>
+                  <div class="progress-row" id="drop-prog-row" style="display:none">
+                    <div class="progress-track"><div class="progress-fill" id="drop-prog-fill"></div></div>
+                    <div class="progress-pct" id="drop-prog-pct">0%</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Everyday Quick Tools -->
+    <section class="section" id="quick-tools">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="k-grad-2" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#a3e635" />
+                  <stop offset="100%" stop-color="#2dd4bf" />
+                </linearGradient>
+              </defs>
+              <path d="M13.8 3.6L16.4 6.2L9.2 13.4L5.6 14.4L6.6 10.8L13.8 3.6Z" stroke="url(#k-grad-2)" stroke-width="1.65" stroke-linejoin="round" />
+            </svg>
+            <span>Quick tools</span>
+          </div>
+          <h2>Clean links and sample colors without switching apps.</h2>
+          <p class="section-sub">
+            Available directly from your right-click menu or the popup, with zero extra permissions.
+          </p>
+        </div>
+
+        <div class="quick-tools-grid">
+          <!-- Live URL Tracker Cleaner -->
+          <article class="tool-card reveal" id="demo-cleaner">
+            <div class="showcase-title-row" style="margin-bottom:0">
+              <div class="icon-badge">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="u-grad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#a3e635" />
+                      <stop offset="100%" stop-color="#2dd4bf" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M8.5 11.5L11.5 8.5M7.2 14.8L5.2 12.8C4 11.6 4 9.7 5.2 8.5L7.4 6.3C8.6 5.1 10.5 5.1 11.7 6.3M12.8 5.2L14.8 7.2C16 8.4 16 10.3 14.8 11.5L12.6 13.7C11.4 14.9 9.5 14.9 8.3 13.7" stroke="url(#u-grad)" stroke-width="1.65" stroke-linecap="round" />
+                </svg>
+              </div>
+              <h3>Copy clean link</h3>
+            </div>
+            <p>
+              Strips utm, fbclid, gclid, si, igsh, Amazon affiliate tags, and share trackers while keeping real query params like video IDs and timestamps.
+            </p>
+
+            <div class="chip-row">
+              <button type="button" class="chip active" data-url-preset="yt">YouTube share</button>
+              <button type="button" class="chip" data-url-preset="amz">Amazon product</button>
+              <button type="button" class="chip" data-url-preset="social">Social link</button>
+            </div>
+
+            <div class="url-input-wrap">
+              <input
+                type="text"
+                class="text-input"
+                id="cleaner-input"
+                aria-label="Test URL with tracking parameters"
+                value="https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=track123&utm_source=share&fbclid=abc99"
+              />
+              <button type="button" class="btn-primary" id="cleaner-copy-btn">Copy</button>
+            </div>
+
+            <div class="clean-result-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <span style="color:var(--text-muted);font-size:11.5px">Cleaned result</span>
+                <span id="cleaner-badge" style="color:var(--lime);font-size:11.5px;font-weight:600">Removed 3 trackers</span>
+              </div>
+              <div class="clean-result-url" id="cleaner-output"></div>
+              <div class="removed-tags" id="cleaner-removed"></div>
+            </div>
+          </article>
+
+          <!-- Live Color Sampler & Swatches -->
+          <article class="tool-card reveal" id="demo-picker">
+            <div class="showcase-title-row" style="margin-bottom:0">
+              <div class="icon-badge">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="c-grad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#a3e635" />
+                      <stop offset="100%" stop-color="#2dd4bf" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M13.8 3.6L16.4 6.2L9.2 13.4L5.6 14.4L6.6 10.8L13.8 3.6Z" stroke="url(#c-grad)" stroke-width="1.65" stroke-linejoin="round" />
+                  <path d="M11.6 5.8L14.2 8.4" stroke="url(#c-grad)" stroke-width="1.65" stroke-linecap="round" />
+                </svg>
+              </div>
+              <h3>Pick color</h3>
+            </div>
+            <p>
+              Sample any pixel on screen using Chrome's native eyedropper from the right-click menu or popup. Click any tile below to try sampling and saving recent swatches.
+            </p>
+
+            <div class="color-palette-board" id="color-board">
+              <button type="button" class="sample-tile" data-hex="#a3e635" style="background:#a3e635" aria-label="Sample #a3e635"></button>
+              <button type="button" class="sample-tile" data-hex="#2dd4bf" style="background:#2dd4bf" aria-label="Sample #2dd4bf"></button>
+              <button type="button" class="sample-tile" data-hex="#a855f7" style="background:#a855f7" aria-label="Sample #a855f7"></button>
+              <button type="button" class="sample-tile" data-hex="#38bdf8" style="background:#38bdf8" aria-label="Sample #38bdf8"></button>
+              <button type="button" class="sample-tile" data-hex="#fb7185" style="background:#fb7185" aria-label="Sample #fb7185"></button>
+              <button type="button" class="sample-tile" data-hex="#facc15" style="background:#facc15" aria-label="Sample #facc15"></button>
+            </div>
+
+            <div class="clean-result-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span style="color:var(--text-muted);font-size:11.5px">Saved recent swatches (click to copy)</span>
+                <span id="picker-rgb" style="font-family:var(--font-mono);font-size:11px;color:var(--text-secondary)">rgb(45, 212, 191)</span>
+              </div>
+              <div class="swatch-history" id="swatch-history"></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & Privacy -->
+    <section class="section" id="privacy">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="p-grad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#a3e635" />
+                  <stop offset="100%" stop-color="#2dd4bf" />
+                </linearGradient>
+              </defs>
+              <path d="M10 2.8L16 5.4V10C16 13.7 13.4 16.5 10 17.5C6.6 16.5 4 13.7 4 10V5.4L10 2.8Z" stroke="url(#p-grad)" stroke-width="1.65" stroke-linejoin="round" />
+            </svg>
+            <span>Privacy and engineering</span>
+          </div>
+          <h2>Fast by default. Private without compromise.</h2>
+          <p class="section-sub">
+            Your media never leaves your machine, and your system clipboard stays completely untouched.
+          </p>
+        </div>
+
+        <div class="trust-grid">
+          <div class="trust-card reveal">
+            <div class="icon-badge">
+              <svg viewBox="0 0 20 20" fill="none"><rect x="4" y="4" width="12" height="12" rx="2.5" stroke="#a3e635" stroke-width="1.65"/><path d="M7.5 7.5H12.5V12.5H7.5V7.5Z" fill="#2dd4bf"/></svg>
+            </div>
+            <h3>Hardware accelerated locally</h3>
+            <p>
+              WebGL2 shaders handle area-supersampled downscaling and Bayer dithering on your GPU, paired with a multi-core Web Worker quantization pool and sparse delta-frame compression.
+            </p>
+          </div>
+
+          <div class="trust-card reveal">
+            <div class="icon-badge">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M10 3L15.5 5.3V9.8C15.5 13.2 13.2 15.8 10 16.8C6.8 15.8 4.5 13.2 4.5 9.8V5.3L10 3Z" stroke="#2dd4bf" stroke-width="1.65" stroke-linejoin="round"/><path d="M7.5 10L9.2 11.7L12.7 8.2" stroke="#a3e635" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+            <h3>Zero servers, zero clipboard reading</h3>
+            <p>
+              No telemetry, no accounts, no remote uploads, and no OS clipboardRead permission. All overlays run inside closed Shadow DOM roots with strict private-network SSRF guards.
+            </p>
+          </div>
+
+          <div class="trust-card reveal">
+            <div class="icon-badge">
+              <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.8" stroke="#a3e635" stroke-width="1.65"/><path d="M10 6.5V10.2L12.6 11.8" stroke="#2dd4bf" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+            <h3>Lightweight modular design</h3>
+            <p>
+              Toggle every right-click action on or off in the popup, set custom gif and image size caps, and let the offscreen worker shut itself down automatically when idle.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA -->
+    <section class="section" style="padding-top:44px">
+      <div class="container">
+        <div class="cta-box reveal">
+          <div>
+            <h2>Ready to upgrade your right-click menu?</h2>
+            <p>
+              Install exTools in Chrome for local video-to-gif conversion, draggable png stacks, drag-and-drop compression, clean links, and instant color picking.
+            </p>
+          </div>
+          <div class="cta-actions">
+            <button type="button" class="btn-primary btn-lg store-cta" id="footer-store-cta">
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.5" stroke="#07090b" stroke-width="1.8" />
+                <circle cx="10" cy="10" r="3" fill="#07090b" />
+                <path d="M10 7H17M7.4 11.5L4 5.6M12.6 11.5L9.2 17.4" stroke="#07090b" stroke-width="1.7" stroke-linecap="round" />
+              </svg>
+              <span class="store-cta-label">Add to Chrome</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:14px">
+        <svg class="brand-mark" style="width:24px;height:24px;border-radius:7px" viewBox="0 0 128 128" aria-hidden="true">
+          <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#brand-grad)" />
+          <g transform="translate(64 64) rotate(-45)">
+            <rect x="-40" y="-10" width="52" height="20" rx="10" fill="#0c0e11" />
+            <path d="M10-24A24 24 0 1 0 10 24A24 24 0 0 0 34 6L21 6A9 9 0 0 1 12-3L12-3A9 9 0 0 1 21-12L34-12A24 24 0 0 0 10-24Z" fill="#0c0e11" />
+          </g>
+        </svg>
+        <span>exTools v1.2.0</span>
+      </div>
+      <div class="footer-links">
+        <a href="#features">Features</a>
+        <a href="#quick-tools">Quick tools</a>
+        <a href="#privacy">Privacy</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="page-notice" id="page-notice" role="status" aria-live="polite">
+    <div class="page-notice-title" id="page-notice-title">Chrome Web Store review in progress</div>
+    <div class="page-notice-sub" id="page-notice-sub">The store link will go live as soon as Chrome finishes review.</div>
+  </div>
+
+  <script>
+    (() => {
+      // Paste your approved Chrome Web Store listing URL here once review completes:
+      const CHROME_STORE_URL = '';
+
+      const noticeEl = document.getElementById('page-notice');
+      const noticeTitle = document.getElementById('page-notice-title');
+      const noticeSub = document.getElementById('page-notice-sub');
+      let noticeTimer = null;
+
+      function showNotice(title, sub) {
+        noticeTitle.textContent = title;
+        noticeSub.textContent = sub;
+        noticeEl.classList.add('show');
+        if (noticeTimer) clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => noticeEl.classList.remove('show'), 3200);
+      }
+
+      // Wire Chrome Web Store buttons cleanly
+      const storeButtons = document.querySelectorAll('.store-cta');
+      const storeStatusNote = document.getElementById('store-status-note');
+      if (CHROME_STORE_URL) {
+        if (storeStatusNote) storeStatusNote.textContent = 'Available on Chrome Web Store';
+        storeButtons.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            window.open(CHROME_STORE_URL, '_blank', 'noopener,noreferrer');
+          });
+        });
+      } else {
+        storeButtons.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            showNotice(
+              'Chrome Web Store listing pending review',
+              'Once approved, this button will link straight to the Chrome Web Store page.'
+            );
+          });
+        });
+      }
+
+      // Scroll reveal observer
+      const revealEls = document.querySelectorAll('.reveal');
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                entry.target.classList.add('in');
+                io.unobserve(entry.target);
+              }
+            });
+          },
+          { threshold: 0.12 }
+        );
+        revealEls.forEach((el) => io.observe(el));
+      } else {
+        revealEls.forEach((el) => el.classList.add('in'));
+      }
+
+      // 1) Animated Hero Video Canvas + Interactive Right-Click Context Menu
+      const heroCanvas = document.getElementById('hero-canvas');
+      const hCtx = heroCanvas.getContext('2d');
+      let heroT = 0;
+
+      function renderHeroFrame() {
+        const w = heroCanvas.width;
+        const h = heroCanvas.height;
+        heroT += 0.018;
+
+        const bg = hCtx.createLinearGradient(0, 0, w, h);
+        bg.addColorStop(0, '#0a0e12');
+        bg.addColorStop(0.55, '#0d1518');
+        bg.addColorStop(1, '#120f1c');
+        hCtx.fillStyle = bg;
+        hCtx.fillRect(0, 0, w, h);
+
+        // Smooth orbiting geometric rings
+        for (let i = 0; i < 4; i++) {
+          const angle = heroT * (0.7 + i * 0.22) + i * 1.5;
+          const cx = w * 0.56 + Math.cos(angle) * (64 + i * 20);
+          const cy = h * 0.46 + Math.sin(angle * 1.3) * (34 + i * 12);
+          const r = 24 + i * 14;
+          const grad = hCtx.createRadialGradient(cx, cy, 2, cx, cy, r);
+          if (i % 3 === 0) {
+            grad.addColorStop(0, 'rgba(163, 230, 53, 0.85)');
+            grad.addColorStop(1, 'rgba(163, 230, 53, 0)');
+          } else if (i % 3 === 1) {
+            grad.addColorStop(0, 'rgba(45, 212, 191, 0.85)');
+            grad.addColorStop(1, 'rgba(45, 212, 191, 0)');
+          } else {
+            grad.addColorStop(0, 'rgba(168, 85, 247, 0.72)');
+            grad.addColorStop(1, 'rgba(168, 85, 247, 0)');
+          }
+          hCtx.fillStyle = grad;
+          hCtx.beginPath();
+          hCtx.arc(cx, cy, r, 0, Math.PI * 2);
+          hCtx.fill();
+        }
+
+        // Crisp kinetic waveform bars
+        const bars = 26;
+        const barW = 6;
+        const startX = w * 0.28;
+        for (let b = 0; b < bars; b++) {
+          const amp = 18 + Math.sin(heroT * 2.4 + b * 0.45) * 26 + Math.cos(heroT * 1.3 - b * 0.2) * 14;
+          const barH = Math.max(8, Math.abs(amp));
+          const x = startX + b * 12;
+          const y = h * 0.5 - barH / 2;
+          const t = b / (bars - 1);
+          hCtx.fillStyle = t < 0.5 ? 'rgba(163, 230, 53, 0.75)' : 'rgba(45, 212, 191, 0.75)';
+          hCtx.beginPath();
+          hCtx.roundRect(x, y, barW, barH, 3);
+          hCtx.fill();
+        }
+
+        requestAnimationFrame(renderHeroFrame);
+      }
+      renderHeroFrame();
+
+      const heroViewport = document.getElementById('hero-viewport');
+      const heroMenu = document.getElementById('hero-menu');
+      const heroTriggerBtn = document.getElementById('hero-trigger-menu');
+      const heroToast = document.getElementById('hero-toast');
+      const heroToastIcon = document.getElementById('hero-toast-icon');
+      const heroToastCat = document.getElementById('hero-toast-cat');
+      const heroToastLabel = document.getElementById('hero-toast-label');
+      const heroToastDetail = document.getElementById('hero-toast-detail');
+      const heroToastProgRow = document.getElementById('hero-toast-prog-row');
+      const heroToastFill = document.getElementById('hero-toast-fill');
+      const heroToastPct = document.getElementById('hero-toast-pct');
+      let heroJobTimers = [];
+
+      function clearHeroTimers() {
+        heroJobTimers.forEach((id) => clearTimeout(id));
+        heroJobTimers = [];
+      }
+
+      function setToastIcon(done) {
+        heroToastIcon.innerHTML = done
+          ? '<svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5L8.2 14.2L15.5 6.5" stroke="#a3e635" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          : '<svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="rgba(255,255,255,0.16)" stroke-width="2"/><path d="M10 3a7 7 0 0 1 7 7" stroke="#2dd4bf" stroke-width="2.2" stroke-linecap="round"/></svg>';
+      }
+
+      function runHeroDemo(action) {
+        clearHeroTimers();
+        heroMenu.classList.remove('open');
+        heroToast.classList.add('visible');
+
+        if (action === 'frame') {
+          setToastIcon(true);
+          heroToastCat.textContent = 'exTools · frame';
+          heroToastLabel.textContent = 'Grabbed video frame as png';
+          heroToastDetail.textContent = '1920×1080 · 482 kb · ready in dock';
+          heroToastProgRow.style.display = 'none';
+          heroJobTimers.push(setTimeout(() => heroMenu.classList.add('open'), 3200));
+          return;
+        }
+
+        heroToastProgRow.style.display = 'flex';
+        heroToastCat.textContent = 'exTools · gif';
+        setToastIcon(false);
+
+        const steps =
+          action === 'capped'
+            ? [
+                [18, 'Extracting frames on GPU...', '640×360 · 15 fps · gpu · 4 workers'],
+                [56, 'Encoding gif (34/60)', '640×360 · 15 fps · delta compression'],
+                [88, 'Verifying under 50mb cap...', '4.82 mb <= 50.00 mb'],
+                [100, 'Saved clip_under50mb.gif', '4.82 mb · 640×360 · 15 fps · <50mb'],
+              ]
+            : action === 'custom'
+            ? [
+                [24, 'Trimming 0:04 to 0:08...', 'Boomerang · 1.5x speed · gpu'],
+                [68, 'Quantizing in parallel...', '480×270 · 15 fps · 128 colors'],
+                [100, 'Saved clip_boomerang.gif', '2.14 mb · 480×270 · 15 fps'],
+              ]
+            : [
+                [25, 'Converting frames to gif...', '640×360 · 15 fps · gpu · 4 workers'],
+                [72, 'Encoding gif (44/60)', '640×360 · 15 fps · delta compression'],
+                [100, 'Saved clip.gif', '6.35 mb · 640×360 · 15 fps'],
+              ];
+
+        steps.forEach(([pct, label, detail], idx) => {
+          heroJobTimers.push(
+            setTimeout(() => {
+              heroToastFill.style.width = pct + '%';
+              heroToastPct.textContent = pct + '%';
+              heroToastLabel.textContent = label;
+              heroToastDetail.textContent = detail;
+              if (pct === 100) setToastIcon(true);
+            }, idx * 520)
+          );
+        });
+
+        heroJobTimers.push(
+          setTimeout(() => {
+            heroMenu.classList.add('open');
+          }, steps.length * 520 + 2400)
+        );
+      }
+
+      heroViewport.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const rect = heroViewport.getBoundingClientRect();
+        const menuW = Math.min(262, rect.width - 24);
+        const x = Math.min(Math.max(12, rect.width - menuW - 12), Math.max(12, e.clientX - rect.left));
+        const y = Math.min(Math.max(12, rect.height - 196), Math.max(12, e.clientY - rect.top));
+        heroMenu.style.left = x + 'px';
+        heroMenu.style.top = y + 'px';
+        heroMenu.classList.add('open');
+      });
+
+      heroTriggerBtn.addEventListener('click', () => {
+        const rect = heroViewport.getBoundingClientRect();
+        const left = rect.width < 320 ? 12 : 28;
+        heroMenu.style.left = left + 'px';
+        heroMenu.style.top = '52px';
+        if (heroMenu.classList.contains('open')) {
+          heroMenu.classList.remove('open');
+          void heroMenu.offsetWidth;
+        }
+        heroMenu.classList.add('open');
+      });
+
+      heroMenu.querySelectorAll('[data-hero-action]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          runHeroDemo(btn.getAttribute('data-hero-action'));
+        });
+      });
+
+      // Kick off one clean demo pass shortly after load
+      setTimeout(() => {
+        if (heroMenu.classList.contains('open') && !heroToast.classList.contains('visible')) {
+          runHeroDemo('capped');
+        }
+      }, 1500);
+
+      // 2) Feature 1: Interactive GIF Speed / Reverse / Boomerang Canvas
+      const gifCanvas = document.getElementById('gif-demo-canvas');
+      const gCtx = gifCanvas.getContext('2d');
+      const gifLiveBadge = document.getElementById('gif-live-badge');
+      const gifEstMeta = document.getElementById('gif-est-meta');
+      const gifEstSize = document.getElementById('gif-est-size');
+
+      const gifState = { speed: 1, mode: 'normal', cap: 50, progress: 0, dir: 1 };
+
+      function updateGifEstimate() {
+        const baseDur = 4.0;
+        const effectiveDur = (baseDur / gifState.speed) * (gifState.mode === 'boomerang' ? 2 : 1);
+        const rawMb = effectiveDur * 1.03;
+        const modeLabel =
+          gifState.mode.charAt(0).toUpperCase() + gifState.mode.slice(1);
+        gifLiveBadge.textContent = `${gifState.speed}x · ${modeLabel}`;
+        gifEstMeta.textContent = `${effectiveDur.toFixed(1)}s · 640×360 · 15 fps`;
+        if (gifState.cap > 0 && rawMb > gifState.cap) {
+          gifEstSize.textContent = `Auto-fit < ${gifState.cap} mb`;
+        } else {
+          gifEstSize.textContent = `~${rawMb.toFixed(2)} mb`;
+        }
+      }
+
+      document.getElementById('speed-chips').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-speed]');
+        if (!btn) return;
+        document.querySelectorAll('#speed-chips .chip').forEach((c) => c.classList.remove('active'));
+        btn.classList.add('active');
+        gifState.speed = Number(btn.getAttribute('data-speed')) || 1;
+        updateGifEstimate();
+      });
+
+      document.getElementById('mode-chips').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-mode]');
+        if (!btn) return;
+        document.querySelectorAll('#mode-chips .chip').forEach((c) => c.classList.remove('active'));
+        btn.classList.add('active');
+        gifState.mode = btn.getAttribute('data-mode') || 'normal';
+        gifState.dir = gifState.mode === 'reverse' ? -1 : 1;
+        updateGifEstimate();
+      });
+
+      document.getElementById('cap-chips').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-cap]');
+        if (!btn) return;
+        document.querySelectorAll('#cap-chips .chip').forEach((c) => c.classList.remove('active'));
+        btn.classList.add('active');
+        gifState.cap = Number(btn.getAttribute('data-cap')) || 0;
+        updateGifEstimate();
+      });
+
+      function renderGifPlayground() {
+        const step = 0.0065 * gifState.speed;
+        if (gifState.mode === 'normal') {
+          gifState.progress = (gifState.progress + step) % 1;
+        } else if (gifState.mode === 'reverse') {
+          gifState.progress = (gifState.progress - step + 1) % 1;
+        } else {
+          gifState.progress += step * gifState.dir;
+          if (gifState.progress >= 1) {
+            gifState.progress = 1;
+            gifState.dir = -1;
+          } else if (gifState.progress <= 0) {
+            gifState.progress = 0;
+            gifState.dir = 1;
+          }
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = gifCanvas.clientWidth || 460;
+        const h = gifCanvas.clientHeight || 156;
+        const targetW = Math.round(w * dpr);
+        const targetH = Math.round(h * dpr);
+        if (gifCanvas.width !== targetW || gifCanvas.height !== targetH) {
+          gifCanvas.width = targetW;
+          gifCanvas.height = targetH;
+        }
+        gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        gCtx.fillStyle = '#090b0e';
+        gCtx.fillRect(0, 0, w, h);
+
+        const pad = Math.min(42, Math.max(20, w * 0.09));
+        const span = Math.max(40, w - pad * 2);
+
+        // Track rail
+        gCtx.strokeStyle = 'rgba(255,255,255,0.1)';
+        gCtx.lineWidth = 2;
+        gCtx.beginPath();
+        gCtx.moveTo(pad, h * 0.55);
+        gCtx.lineTo(w - pad, h * 0.55);
+        gCtx.stroke();
+
+        // Trail & moving puck showing exact direction/speed/boomerang
+        const x = pad + gifState.progress * span;
+        const y = h * 0.55 + Math.sin(gifState.progress * Math.PI * 2) * 28;
+
+        const grad = gCtx.createLinearGradient(pad, 0, w - pad, 0);
+        grad.addColorStop(0, '#a3e635');
+        grad.addColorStop(0.55, '#2dd4bf');
+        grad.addColorStop(1, '#a855f7');
+
+        gCtx.strokeStyle = grad;
+        gCtx.lineWidth = 3;
+        gCtx.beginPath();
+        for (let i = 0; i <= 48; i++) {
+          const u = i / 48;
+          const px = pad + u * span;
+          const py = h * 0.55 + Math.sin(u * Math.PI * 2) * 28;
+          if (i === 0) gCtx.moveTo(px, py);
+          else gCtx.lineTo(px, py);
+        }
+        gCtx.stroke();
+
+        gCtx.fillStyle = '#ffffff';
+        gCtx.beginPath();
+        gCtx.arc(x, y, 9, 0, Math.PI * 2);
+        gCtx.fill();
+
+        gCtx.fillStyle = '#07090b';
+        gCtx.beginPath();
+        gCtx.arc(x, y, 3.8, 0, Math.PI * 2);
+        gCtx.fill();
+
+        // Frame timeline progress bar along bottom
+        gCtx.fillStyle = 'rgba(255,255,255,0.08)';
+        gCtx.fillRect(16, h - 14, w - 32, 4);
+        gCtx.fillStyle = grad;
+        gCtx.fillRect(16, h - 14, (w - 32) * gifState.progress, 4);
+
+        requestAnimationFrame(renderGifPlayground);
+      }
+      updateGifEstimate();
+      renderGifPlayground();
+
+      // 3) Feature 2: Persistent Cross-Tab PNG Stack Demo
+      const sampleAssets = [
+        { name: 'sunset_card.png', meta: '1280×720 · 312 kb', bg: 'linear-gradient(135deg, #a3e635, #2dd4bf)' },
+        { name: 'product_shot.png', meta: '1600×900 · 428 kb', bg: 'linear-gradient(135deg, #2dd4bf, #a855f7)' },
+        { name: 'frame_42ds.png', meta: '1920×1080 · 510 kb', bg: 'linear-gradient(135deg, #38bdf8, #a3e635)' },
+        { name: 'logo_mark.png', meta: '512×512 · 48 kb', bg: 'linear-gradient(135deg, #fb7185, #a855f7)' },
+        { name: 'chart_export.png', meta: '1440×810 · 195 kb', bg: 'linear-gradient(135deg, #facc15, #2dd4bf)' },
+      ];
+      let sampleCursor = 2;
+      let dockStack = [sampleAssets[0], sampleAssets[1]];
+      let dockActive = 0;
+
+      const tabCopy = [
+        ['Browsing images on Tab 1', 'Switch tabs above and watch your png stack follow you cleanly until you close it.'],
+        ['Pasting straight into Discord on Tab 2', 'Your stacked pngs are still right at the top right, ready to drag directly into chat.'],
+        ['Dropping assets into Docs on Tab 3', 'Click any mini thumbnail to switch active images, or click × to dismiss one at a time.'],
+      ];
+
+      const dockMount = document.getElementById('dock-mount');
+      const mockTabTitle = document.getElementById('mock-tab-title');
+      const mockTabSub = document.getElementById('mock-tab-sub');
+
+      function renderDock() {
+        dockMount.innerHTML = '';
+        if (dockStack.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'dock-empty-state';
+          empty.textContent = 'Dock dismissed across all tabs. Copy any sample image to bring it back.';
+          dockMount.appendChild(empty);
+          return;
+        }
+        if (dockActive >= dockStack.length) dockActive = 0;
+        const active = dockStack[dockActive];
+
+        const card = document.createElement('div');
+        card.className = 'dock-card';
+
+        const head = document.createElement('div');
+        head.className = 'dock-head';
+        const left = document.createElement('div');
+        left.className = 'dock-head-left';
+        left.innerHTML = `<span>Ready as png</span>${
+          dockStack.length > 1 ? `<span class="dock-count">${dockActive + 1}/${dockStack.length}</span>` : ''
+        }`;
+
+        const xBtn = document.createElement('button');
+        xBtn.type = 'button';
+        xBtn.className = 'dock-x';
+        xBtn.textContent = '×';
+        xBtn.title = 'Dismiss active png';
+        xBtn.addEventListener('click', () => {
+          card.classList.add('swiped');
+          setTimeout(() => {
+            dockStack.splice(dockActive, 1);
+            dockActive = 0;
+            renderDock();
+          }, 180);
+        });
+        head.appendChild(left);
+        head.appendChild(xBtn);
+        card.appendChild(head);
+
+        const prev = document.createElement('div');
+        prev.className = 'dock-preview';
+        const art = document.createElement('div');
+        art.className = 'dock-preview-art';
+        art.style.background = active.bg;
+        const badge = document.createElement('div');
+        badge.className = 'dock-badge';
+        badge.textContent = 'Drag out as png';
+        prev.appendChild(art);
+        prev.appendChild(badge);
+        card.appendChild(prev);
+
+        const meta = document.createElement('div');
+        meta.className = 'dock-meta';
+        meta.innerHTML = `<div style="min-width:0"><div class="dock-fname">${active.name}</div><div class="dock-fstats">${active.meta}</div></div>`;
+        card.appendChild(meta);
+
+        if (dockStack.length > 1) {
+          const strip = document.createElement('div');
+          strip.className = 'dock-strip';
+          dockStack.forEach((item, idx) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = `dock-mini ${idx === dockActive ? 'active' : ''}`;
+            b.style.background = item.bg;
+            b.title = item.name;
+            b.addEventListener('click', () => {
+              dockActive = idx;
+              renderDock();
+            });
+            strip.appendChild(b);
+          });
+          card.appendChild(strip);
+        }
+
+        const line = document.createElement('div');
+        line.className = 'stage-hairline';
+        card.appendChild(line);
+        dockMount.appendChild(card);
+      }
+
+      function pushSampleAsset(customItem) {
+        const next = customItem || sampleAssets[sampleCursor++ % sampleAssets.length];
+        dockStack = [next, ...dockStack.filter((i) => i.name !== next.name)].slice(0, 5);
+        dockActive = 0;
+        renderDock();
+      }
+
+      document.getElementById('add-stack-btn').addEventListener('click', () => pushSampleAsset());
+      document.getElementById('stack-copy-webp').addEventListener('click', () => pushSampleAsset(sampleAssets[0]));
+      document.getElementById('stack-copy-avif').addEventListener('click', () => pushSampleAsset(sampleAssets[1]));
+      document.getElementById('stack-copy-frame').addEventListener('click', () => pushSampleAsset(sampleAssets[2]));
+
+      document.getElementById('mock-tabs').addEventListener('click', (e) => {
+        const pill = e.target.closest('[data-tab]');
+        if (!pill) return;
+        document.querySelectorAll('#mock-tabs .tab-pill').forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        const idx = Number(pill.getAttribute('data-tab')) || 0;
+        mockTabTitle.textContent = tabCopy[idx][0];
+        mockTabSub.textContent = tabCopy[idx][1];
+      });
+      renderDock();
+
+      // 4) Feature 3: Drag-and-Drop Media Converter Demo
+      let draggedKind = 'video';
+      const dropConvert = document.getElementById('drop-zone-convert');
+      const dropCompress = document.getElementById('drop-zone-compress');
+      const dropStatusText = document.getElementById('drop-status-text');
+      const dropProgRow = document.getElementById('drop-prog-row');
+      const dropProgFill = document.getElementById('drop-prog-fill');
+      const dropProgPct = document.getElementById('drop-prog-pct');
+      let dropTimers = [];
+
+      function simulateDrop(fileKind, zoneKind) {
+        dropTimers.forEach((t) => clearTimeout(t));
+        dropTimers = [];
+        dropProgRow.style.display = 'flex';
+        dropProgFill.style.width = '12%';
+        dropProgPct.textContent = '12%';
+
+        let steps;
+        if (fileKind === 'video' && zoneKind === 'convert') {
+          steps = [
+            [34, 'Streaming gameplay_clip.mp4 locally (3mb chunks)...'],
+            [76, 'Encoding original-size gif under 50mb on GPU...'],
+            [100, 'Saved gameplay_clip.gif · 18.4 mb · original resolution'],
+          ];
+        } else if (zoneKind === 'compress') {
+          steps = [
+            [45, 'Optimizing hero_banner.webp under 10mb cap...'],
+            [100, 'Compressed hero_banner_under10mb.webp · 14.8 mb → 2.41 mb'],
+          ];
+        } else {
+          steps = [
+            [48, 'Converting hero_banner.webp to lossless png...'],
+            [100, 'Converted hero_banner.png · saved & added to top-right dock'],
+          ];
+        }
+
+        steps.forEach(([pct, msg], i) => {
+          dropTimers.push(
+            setTimeout(() => {
+              dropProgFill.style.width = pct + '%';
+              dropProgPct.textContent = pct + '%';
+              dropStatusText.textContent = msg;
+            }, i * 480)
+          );
+        });
+      }
+
+      document.querySelectorAll('[data-sample-file]').forEach((tile) => {
+        tile.addEventListener('dragstart', (e) => {
+          draggedKind = tile.getAttribute('data-sample-file') || 'video';
+          e.dataTransfer?.setData('text/plain', draggedKind);
+        });
+        tile.addEventListener('click', () => {
+          draggedKind = tile.getAttribute('data-sample-file') || 'video';
+          simulateDrop(draggedKind, draggedKind === 'image' ? 'compress' : 'convert');
+        });
+      });
+
+      [
+        [dropConvert, 'convert'],
+        [dropCompress, 'compress'],
+      ].forEach(([zone, mode]) => {
+        zone.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          zone.classList.add('over');
+        });
+        zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+        zone.addEventListener('drop', (e) => {
+          e.preventDefault();
+          zone.classList.remove('over');
+          const kind = e.dataTransfer?.getData('text/plain') || draggedKind;
+          simulateDrop(kind, mode);
+        });
+        zone.addEventListener('click', () => {
+          simulateDrop(mode === 'compress' ? 'image' : 'video', mode);
+        });
+      });
+
+      // 5) Feature 4a: Live URL Tracker Cleaner
+      const urlPresets = {
+        yt: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=track123&utm_source=share&fbclid=abc99',
+        amz: 'https://www.amazon.com/dp/B09G9FPHY6/ref=sr_1_3?qid=1700000&tag=aff-20&sr=8-3&dib=xyz',
+        social: 'https://example.com/article?id=42&utm_medium=social&utm_campaign=launch&igshid=99ab&gclid=test1',
+      };
+      const TRACK_EXACT = new Set([
+        'fbclid', 'gclid', 'gbraid', 'wbraid', 'si', 'igsh', 'igshid',
+        'ref', 'ref_', 'tag', 'qid', 'sr', 'dib', 'dib_tag', 'pp', 'feature',
+      ]);
+      const TRACK_PREFIX = ['utm_', 'mc_', 'ga_', 'pf_rd_', 'pd_rd_', '_hs'];
+
+      const cleanerInput = document.getElementById('cleaner-input');
+      const cleanerOutput = document.getElementById('cleaner-output');
+      const cleanerBadge = document.getElementById('cleaner-badge');
+      const cleanerRemoved = document.getElementById('cleaner-removed');
+
+      function runUrlCleaner() {
+        const raw = cleanerInput.value.trim();
+        let parsed;
+        try {
+          parsed = new URL(raw);
+        } catch {
+          cleanerOutput.textContent = 'Enter a valid http(s) URL to test tracker stripping.';
+          cleanerBadge.textContent = 'Waiting for URL';
+          cleanerRemoved.innerHTML = '';
+          return;
+        }
+
+        const removed = [];
+        if (/amazon\./i.test(parsed.hostname) && /\/ref=[^/]+/i.test(parsed.pathname)) {
+          parsed.pathname = parsed.pathname.replace(/\/ref=[^/]+.*$/i, '');
+          removed.push('ref');
+        }
+        const toDel = [];
+        for (const [k] of parsed.searchParams.entries()) {
+          const low = k.toLowerCase();
+          if (TRACK_EXACT.has(low) || TRACK_PREFIX.some((p) => low.startsWith(p))) {
+            toDel.push(k);
+          }
+        }
+        new Set(toDel).forEach((k) => {
+          parsed.searchParams.delete(k);
+          removed.push(k);
+        });
+
+        cleanerOutput.textContent = parsed.toString();
+        cleanerBadge.textContent =
+          removed.length > 0
+            ? `Removed ${removed.length} tracker${removed.length === 1 ? '' : 's'}`
+            : 'Already clean';
+        cleanerRemoved.innerHTML = '';
+        removed.forEach((param) => {
+          const span = document.createElement('span');
+          span.className = 'removed-tag';
+          span.textContent = param;
+          cleanerRemoved.appendChild(span);
+        });
+      }
+
+      cleanerInput.addEventListener('input', runUrlCleaner);
+      document.querySelectorAll('[data-url-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-url-preset]').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          cleanerInput.value = urlPresets[btn.getAttribute('data-url-preset')] || urlPresets.yt;
+          runUrlCleaner();
+        });
+      });
+      document.getElementById('cleaner-copy-btn').addEventListener('click', () => {
+        const text = cleanerOutput.textContent || '';
+        navigator.clipboard?.writeText(text).catch(() => {});
+        showNotice('Copied clean link', text);
+      });
+      runUrlCleaner();
+
+      // 6) Feature 4b: Live Color Picker & Swatch History
+      let recentSwatches = ['#2dd4bf', '#a3e635', '#a855f7'];
+      const swatchHistoryEl = document.getElementById('swatch-history');
+      const pickerRgbEl = document.getElementById('picker-rgb');
+
+      function hexToRgb(hex) {
+        const c = hex.replace('#', '');
+        const r = parseInt(c.slice(0, 2), 16);
+        const g = parseInt(c.slice(2, 4), 16);
+        const b = parseInt(c.slice(4, 6), 16);
+        return `rgb(${r}, ${g}, ${b})`;
+      }
+
+      function renderSwatches() {
+        swatchHistoryEl.innerHTML = '';
+        recentSwatches.forEach((hex) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'swatch-chip';
+          btn.innerHTML = `<span class="swatch-dot" style="background:${hex}"></span><span>${hex}</span>`;
+          btn.addEventListener('click', () => {
+            pickerRgbEl.textContent = hexToRgb(hex);
+            navigator.clipboard?.writeText(hex).catch(() => {});
+            showNotice(`Copied ${hex}`, hexToRgb(hex));
+          });
+          swatchHistoryEl.appendChild(btn);
+        });
+      }
+
+      document.getElementById('color-board').addEventListener('click', (e) => {
+        const tile = e.target.closest('[data-hex]');
+        if (!tile) return;
+        const hex = tile.getAttribute('data-hex');
+        recentSwatches = [hex, ...recentSwatches.filter((c) => c !== hex)].slice(0, 6);
+        pickerRgbEl.textContent = hexToRgb(hex);
+        renderSwatches();
+        navigator.clipboard?.writeText(hex).catch(() => {});
+        showNotice(`Picked ${hex}`, `${hexToRgb(hex)} · copied to clipboard`);
+      });
+      renderSwatches();
+    })();
+  </script>
+</body>
+</html>
