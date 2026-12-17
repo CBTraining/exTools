@@ -15,6 +15,16 @@ if (!fs.existsSync(manifestPath)) {
 }
 
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+if (String(manifest.name || '').length > 45) {
+  console.error('[exTools] manifest.name exceeds Chrome Web Store 45-char limit.');
+  process.exit(1);
+}
+if (String(manifest.description || '').length > 132) {
+  console.error(
+    `[exTools] manifest.description is ${String(manifest.description).length} chars (Chrome Web Store max is 132).`
+  );
+  process.exit(1);
+}
 const version = String(manifest.version || '1.0.0').replace(/[^0-9a-zA-Z._-]/g, '');
 fs.mkdirSync(releaseDir, { recursive: true });
 
