@@ -15,7 +15,6 @@ import {
   compressImageUnderCap,
   convertImageBlobToFormat,
   fetchImageBlob,
-  readClipboardImageAsPng,
 } from './image-converter.js';
 import { convertVideoBlobToGif } from './video-converter.js';
 
@@ -504,38 +503,6 @@ chrome.runtime.onMessage.addListener(
           } finally {
             clearJobCancelled(requestId);
             activeFetchControllers.delete(requestId);
-          }
-        })();
-        return false;
-      }
-
-      case 'OFFSCREEN_READ_CLIPBOARD_IMAGE': {
-        const { requestId } = rawMessage;
-        void (async () => {
-          try {
-            const res = await readClipboardImageAsPng();
-            if (!res) {
-              sendToBackground({
-                type: 'OFFSCREEN_IMAGE_RESULT',
-                requestId,
-                ok: false,
-                error: 'No image in clipboard',
-              });
-              return;
-            }
-            sendToBackground({
-              type: 'OFFSCREEN_IMAGE_RESULT',
-              requestId,
-              ok: true,
-              ...res,
-            });
-          } catch (err) {
-            sendToBackground({
-              type: 'OFFSCREEN_IMAGE_RESULT',
-              requestId,
-              ok: false,
-              error: err instanceof Error ? err.message : 'Clipboard read failed',
-            });
           }
         })();
         return false;

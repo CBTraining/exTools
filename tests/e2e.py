@@ -145,6 +145,9 @@ def run_e2e():
             )
             extension_id = sw.url.split("/")[2]
             print(f"[E2E] Extension loaded: {extension_id}")
+            loaded_perms = sw.evaluate("() => chrome.runtime.getManifest().permissions || []")
+            assert "clipboardRead" not in loaded_perms, f"Unexpected clipboardRead permission: {loaded_perms}"
+            print(f"[E2E] Verified no OS clipboardRead permission: {loaded_perms}")
 
             # 1) Test Popup UI + design invariants (no shadows, no uppercase)
             popup = context.new_page()
@@ -502,7 +505,7 @@ def run_e2e():
                   if (existing.length === 0) {
                     await chrome.offscreen.createDocument({
                       url: 'offscreen/offscreen.html',
-                      reasons: ['BLOBS', 'CLIPBOARD'],
+                      reasons: ['BLOBS'],
                       justification: 'E2E dropped video test',
                     });
                   }

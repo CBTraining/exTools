@@ -126,7 +126,7 @@ describe('Settings, filenames & color formatting', () => {
     });
     expect(badMode.playbackMode).toBe('normal');
 
-    const settings = mergeSettings({ imageShelf: { enabled: true, autoDetectNativeCopy: true, compressCapMb: 999 } });
+    const settings = mergeSettings({ imageShelf: { enabled: true, compressCapMb: 999 } });
     expect(settings.imageShelf.compressCapMb).toBe(50);
 
     expect(deriveJpgFilename('https://cdn.example.com/pic.webp')).toBe('pic.jpg');

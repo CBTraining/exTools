@@ -38,7 +38,6 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   },
   imageShelf: {
     enabled: true,
-    autoDetectNativeCopy: true,
     compressCapMb: 10,
   },
   detectOverlayVideos: true,
@@ -146,10 +145,6 @@ export function mergeSettings(
         typeof rawShelf?.enabled === 'boolean'
           ? rawShelf.enabled
           : DEFAULT_SETTINGS.imageShelf.enabled,
-      autoDetectNativeCopy:
-        typeof rawShelf?.autoDetectNativeCopy === 'boolean'
-          ? rawShelf.autoDetectNativeCopy
-          : DEFAULT_SETTINGS.imageShelf.autoDetectNativeCopy,
       compressCapMb: clampInt(
         rawShelf?.compressCapMb,
         1,

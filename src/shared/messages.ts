@@ -42,10 +42,6 @@ export type BackgroundMessage =
       filename: string;
     }
   | {
-      type: 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE';
-      suggestedFilename?: string;
-    }
-  | {
       type: 'DOWNLOAD_SHELF_PNG';
       shelfToken: string;
     }
@@ -225,10 +221,6 @@ export type OffscreenMessage =
       includeCredentials: boolean;
       allowPrivateNetwork?: boolean;
       timeSec: number;
-    }
-  | {
-      type: 'OFFSCREEN_READ_CLIPBOARD_IMAGE';
-      requestId: string;
     }
   | {
       type: 'OFFSCREEN_CREATE_PNG_BLOB_URL';

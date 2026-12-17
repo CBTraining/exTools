@@ -38,22 +38,7 @@ function getLastRightClickedVideo(): HTMLVideoElement | null {
   return video;
 }
 
-interface PendingNativeCopy {
-  suggestedFilename: string;
-  expiresAt: number;
-  checking: boolean;
-  attempts: number;
-  lastCheckAt: number;
-}
-
-const MAX_NATIVE_COPY_ATTEMPTS = 3;
-const NATIVE_COPY_COOLDOWN_MS = 600;
-const NATIVE_COPY_WINDOW_MS = 10_000;
 const DROP_CHUNK_BYTES = 3 * 1024 * 1024; // 3 mb chunks (safe for 250mb+ videos)
-
-let pendingNativeImageCopy: PendingNativeCopy | null = null;
-let nativeCopyFallbackTimer: number | null = null;
-let nativeCopyListenersAttached = false;
 
 function isExtensionContextValid(): boolean {
   if (tornDown) return false;
@@ -68,7 +53,6 @@ function teardownOrphanedScript(): void {
   if (tornDown) return;
   tornDown = true;
   lastRightClickedVideoRef = null;
-  disarmNativeImageCopyCheck();
   document.removeEventListener('mousedown', onDocumentMouseDown, true);
   document.removeEventListener('contextmenu', onDocumentContextMenu, true);
   document.removeEventListener('copy', onDocumentCopy, true);
@@ -323,23 +307,6 @@ function onWindowDropOrEnd(): void {
   videoDropZone.hide();
 }
 
-function findImageAtPoint(
-  clientX: number,
-  clientY: number,
-  directTarget: EventTarget | null
-): HTMLImageElement | null {
-  if (directTarget instanceof HTMLImageElement) return directTarget;
-  if (directTarget instanceof Element) {
-    const closest = directTarget.closest('img');
-    if (closest instanceof HTMLImageElement) return closest;
-  }
-  const elements = document.elementsFromPoint(clientX, clientY);
-  for (const el of elements) {
-    if (el instanceof HTMLImageElement) return el;
-  }
-  return null;
-}
-
 function trackPointerMedia(event: MouseEvent): void {
   const { video, isOverlayHit } = findVideoAtPoint(
     event.clientX,
@@ -357,102 +324,16 @@ function trackPointerMedia(event: MouseEvent): void {
   }
 }
 
-function disarmNativeImageCopyCheck(): void {
-  pendingNativeImageCopy = null;
-  if (nativeCopyFallbackTimer !== null) {
-    window.clearTimeout(nativeCopyFallbackTimer);
-    nativeCopyFallbackTimer = null;
-  }
-  if (nativeCopyListenersAttached) {
-    document.removeEventListener('pointermove', onArmedPointerMove, true);
-    window.removeEventListener('focus', onArmedFocus);
-    nativeCopyListenersAttached = false;
-  }
-}
-
-function onArmedPointerMove(event: PointerEvent): void {
-  if (!event.isTrusted || tornDown) return;
-  triggerNativeImageCopyCheck();
-}
-
-function onArmedFocus(): void {
-  if (tornDown) return;
-  triggerNativeImageCopyCheck();
-}
-
-function armNativeImageCopyCheck(img: HTMLImageElement): void {
-  disarmNativeImageCopyCheck();
-
-  const imgUrl = img.currentSrc || img.src || undefined;
-  const suggestedFilename = derivePngFilename(imgUrl, window.location.href);
-  pendingNativeImageCopy = {
-    suggestedFilename,
-    expiresAt: Date.now() + NATIVE_COPY_WINDOW_MS,
-    checking: false,
-    attempts: 0,
-    lastCheckAt: 0,
-  };
-
-  document.addEventListener('pointermove', onArmedPointerMove, {
-    passive: true,
-    capture: true,
-  });
-  window.addEventListener('focus', onArmedFocus);
-  nativeCopyListenersAttached = true;
-
-  nativeCopyFallbackTimer = window.setTimeout(() => {
-    triggerNativeImageCopyCheck();
-  }, 900);
-}
-
-function triggerNativeImageCopyCheck(): void {
-  const pending = pendingNativeImageCopy;
-  if (!pending || pending.checking || tornDown) return;
-
-  const now = Date.now();
-  if (now > pending.expiresAt || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS) {
-    disarmNativeImageCopyCheck();
-    return;
-  }
-  if (now - pending.lastCheckAt < NATIVE_COPY_COOLDOWN_MS) {
-    return;
-  }
-
-  pending.checking = true;
-  pending.attempts++;
-  pending.lastCheckAt = now;
-
-  void safeSendMessage<{ found?: boolean }>({
-    type: 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE',
-    suggestedFilename: pending.suggestedFilename,
-  }).then((res) => {
-    const found = Boolean(res?.found);
-    if (found || pending.attempts >= MAX_NATIVE_COPY_ATTEMPTS || tornDown) {
-      disarmNativeImageCopyCheck();
-    } else if (pendingNativeImageCopy === pending) {
-      pending.checking = false;
-    }
-  });
-}
-
 function onDocumentMouseDown(event: MouseEvent): void {
   if (!event.isTrusted || tornDown) return;
   if (event.button === 2) {
     trackPointerMedia(event);
-  } else if (pendingNativeImageCopy) {
-    triggerNativeImageCopyCheck();
   }
 }
 
 function onDocumentContextMenu(event: MouseEvent): void {
   if (!event.isTrusted || tornDown) return;
   trackPointerMedia(event);
-  const img = findImageAtPoint(event.clientX, event.clientY, event.target);
-  if (img) {
-    armNativeImageCopyCheck(img);
-  } else {
-    disarmNativeImageCopyCheck();
-  }
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -651,7 +532,6 @@ if (isExtensionContextValid()) {
         }
 
         case 'SHOW_IMAGE_SHELF': {
-          disarmNativeImageCopyCheck();
           imageDock.show(rawMessage.state, rawMessage.writeToClipboard);
           sendResponse({ ok: true });
           return false;

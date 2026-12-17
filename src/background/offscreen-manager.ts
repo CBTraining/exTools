@@ -70,9 +70,9 @@ export async function ensureOffscreenDocument(): Promise<void> {
   creatingPromise = chrome.offscreen
     .createDocument({
       url: OFFSCREEN_DOCUMENT_PATH,
-      reasons: [chrome.offscreen.Reason.BLOBS, chrome.offscreen.Reason.CLIPBOARD],
+      reasons: [chrome.offscreen.Reason.BLOBS],
       justification:
-        'Decode video frames to gif blobs, pre-convert copied images to png, and detect copied clipboard images.',
+        'Decode video frames to gif blobs and convert images locally to png, jpg, or webp.',
     })
     .catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);

@@ -11,7 +11,7 @@
   - **Grab video frame as png**: capture the exact current video frame as a lossless png and open it in the top-right draggable dock.
   - Hardware-accelerated **WebGL2 GPU** downscaling + Bayer dithering, **multi-core Web Worker** quantization pool, O(1) streaming memory, and GIF89a delta-transparency compression.
 - **Image tools & draggable png stack**:
-  - **Copy image as png**, `Ctrl/Cmd+C`, or Chrome's native **Copy image**: pre-converts WebP, AVIF, JPEG, GIF, or SVG to lossless `.png` (zero-reencode fast path when already png) and stacks up to 5 recent thumbnails in a persistent top-right dock across tabs until you close or swipe them away.
+  - **Copy image as png** or in-Chrome `Ctrl/Cmd+C` (never reads your OS clipboard): pre-converts WebP, AVIF, JPEG, GIF, or SVG to lossless `.png` (zero-reencode fast path when already png) and stacks up to 5 recent thumbnails in a persistent top-right dock across tabs until you close or swipe them away.
   - **Save image as png** / **Save image as jpg**: instant local format conversion and download.
 - **Floating media drop zone**:
   - Drag local video files (`.mp4`, `.mov`, `.webm`, `.mkv`) into Chrome to convert at original size under 50mb and auto-download as a gif.

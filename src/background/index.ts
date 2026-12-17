@@ -238,15 +238,6 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
 
-      case 'CHECK_CLIPBOARD_FOR_COPIED_IMAGE': {
-        const tabId = sender.tab?.id;
-        if (tabId === undefined) return false;
-        void imageShelfManager
-          .checkClipboardForCopiedImage(tabId, rawMessage.suggestedFilename)
-          .then((found) => sendResponse({ found }));
-        return true;
-      }
-
       case 'GET_CONTENT_BOOTSTRAP': {
         if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
           sendResponse({

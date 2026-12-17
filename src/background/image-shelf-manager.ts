@@ -67,7 +67,6 @@ export class ImageShelfManager {
   private shelfItems: ImageShelfPayload[] = [];
   private activeToken: string | null = null;
   private hydratedFromSession = false;
-  private lastClipboardFingerprint: string | null = null;
 
   private getStateSnapshot(): ImageShelfState {
     const active =
@@ -368,10 +367,6 @@ export class ImageShelfManager {
     }
 
     await this.ensureHydrated();
-
-    if (res.fingerprint) {
-      this.lastClipboardFingerprint = res.fingerprint;
-    }
 
     const safeFilename = sanitizePngFilename(filename);
 
@@ -936,42 +931,6 @@ export class ImageShelfManager {
       if (!writeToClipboard) {
         this.releaseTabSlot(tabId);
       }
-    }
-  }
-
-  /**
-   * Called shortly after a trusted right-click on an <img> to detect Chrome's native "Copy image".
-   */
-  async checkClipboardForCopiedImage(
-    tabId: number,
-    suggestedFilename?: string
-  ): Promise<boolean> {
-    const settings = await getSettings();
-    if (!settings.imageShelf.enabled || !settings.imageShelf.autoDetectNativeCopy) {
-      return false;
-    }
-    if (!this.tryAcquireTabSlot(tabId)) return false;
-
-    try {
-      const requestId = generateToken('clip');
-      const res = await this.callOffscreenImage(requestId, {
-        type: 'OFFSCREEN_READ_CLIPBOARD_IMAGE',
-        requestId,
-      });
-
-      if (!res.ok || !res.fingerprint) {
-        return false;
-      }
-
-      if (res.fingerprint === this.lastClipboardFingerprint) {
-        return false;
-      }
-
-      const filename = suggestedFilename || `copied_${Date.now().toString(36)}.png`;
-      await this.activateGlobalShelf(tabId, res, filename, false);
-      return true;
-    } finally {
-      this.releaseTabSlot(tabId);
     }
   }
 

@@ -16,10 +16,8 @@ export interface GifDefaults {
 }
 
 export interface ImageShelfSettings {
-  /** Show top-right draggable png thumbnail when an image is copied */
+  /** Show top-right draggable png thumbnail when an image is copied in Chrome */
   enabled: boolean;
-  /** Automatically detect Chrome's native right-click "Copy image" */
-  autoDetectNativeCopy: boolean;
   /** Max size in megabytes when dropping an image onto the compress drop zone (default 10) */
   compressCapMb: number;
 }

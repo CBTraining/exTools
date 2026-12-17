@@ -15,7 +15,6 @@ const saveStatusEl = document.getElementById('saveStatus') as HTMLSpanElement;
 const resetBtn = document.getElementById('resetBtn') as HTMLButtonElement;
 
 const imageShelfEnabledEl = document.getElementById('imageShelfEnabled') as HTMLInputElement;
-const autoDetectNativeCopyEl = document.getElementById('autoDetectNativeCopy') as HTMLInputElement;
 const imageCompressCapMbEl = document.getElementById('imageCompressCapMb') as HTMLInputElement;
 const sizeCapMbEl = document.getElementById('sizeCapMb') as HTMLInputElement;
 const defaultFpsEl = document.getElementById('defaultFps') as HTMLSelectElement;
@@ -137,7 +136,6 @@ function renderActions(actions: ActionDescriptor[], settings: ExtensionSettings)
 
 function renderSettingsControls(settings: ExtensionSettings): void {
   imageShelfEnabledEl.checked = settings.imageShelf.enabled;
-  autoDetectNativeCopyEl.checked = settings.imageShelf.autoDetectNativeCopy;
   imageCompressCapMbEl.value = String(settings.imageShelf.compressCapMb);
   sizeCapMbEl.value = String(settings.gifDefaults.sizeCapMb);
   defaultFpsEl.value = String(settings.gifDefaults.fps);
@@ -251,7 +249,6 @@ function bindEvents(): void {
       },
       imageShelf: {
         enabled: imageShelfEnabledEl.checked,
-        autoDetectNativeCopy: autoDetectNativeCopyEl.checked,
         compressCapMb: imgCap,
       },
       detectOverlayVideos: detectOverlayVideosEl.checked,
@@ -260,7 +257,6 @@ function bindEvents(): void {
   };
 
   imageShelfEnabledEl.addEventListener('change', syncAllSettings);
-  autoDetectNativeCopyEl.addEventListener('change', syncAllSettings);
   imageCompressCapMbEl.addEventListener('change', syncAllSettings);
   sizeCapMbEl.addEventListener('change', syncAllSettings);
   defaultFpsEl.addEventListener('change', syncAllSettings);
