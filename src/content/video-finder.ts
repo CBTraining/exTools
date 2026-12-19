@@ -67,6 +67,44 @@ export function findVideoAtPoint(
   return { video: best, isOverlayHit: best !== null };
 }
 
+function isUsableImageElement(el: Element | EventTarget | null): el is HTMLImageElement {
+  if (!(el instanceof HTMLImageElement)) return false;
+  const src = el.currentSrc || el.src;
+  if (!src) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width >= 16 && rect.height >= 16;
+}
+
+/**
+ * Finds an <img> element under the pointer, including images wrapped in <picture>
+ * or covered by transparent click/lightbox overlays.
+ */
+export function findImageAtPoint(
+  clientX: number,
+  clientY: number,
+  directTarget: EventTarget | null
+): HTMLImageElement | null {
+  if (isUsableImageElement(directTarget)) {
+    return directTarget;
+  }
+
+  if (directTarget instanceof Element) {
+    const picImg = directTarget.closest('picture')?.querySelector('img') ?? null;
+    if (isUsableImageElement(picImg)) {
+      return picImg;
+    }
+  }
+
+  const elements = document.elementsFromPoint(clientX, clientY);
+  for (const el of elements) {
+    if (isUsableImageElement(el)) {
+      return el;
+    }
+  }
+
+  return null;
+}
+
 export function resolveVideoSrcUrl(
   video: HTMLVideoElement | null,
   fallbackSrcUrl?: string

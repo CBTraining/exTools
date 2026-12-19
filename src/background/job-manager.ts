@@ -146,8 +146,30 @@ export class GifJobManager {
     const fallbackSrc = ctx.info.srcUrl;
     const pageUrl = ctx.info.pageUrl ?? ctx.tab.url ?? '';
 
+    await this.startInstantConversionFromTab(
+      tabId,
+      frameId,
+      pageUrl,
+      ctx.settings,
+      mode,
+      fallbackSrc
+    );
+  }
+
+  /**
+   * Shared entry point for instant GIF conversion triggered by either context menu
+   * or the Ctrl+right-click quick video prompt.
+   */
+  async startInstantConversionFromTab(
+    tabId: number,
+    frameId: number,
+    pageUrl: string,
+    settings: ExtensionSettings,
+    mode: 'standard' | 'capped',
+    fallbackSrc?: string
+  ): Promise<void> {
     const meta = await this.inspectVideoInTab(tabId, frameId, fallbackSrc, pageUrl);
-    const { gifDefaults } = ctx.settings;
+    const { gifDefaults } = settings;
 
     const maxDur = gifDefaults.maxDurationSec > 0 ? gifDefaults.maxDurationSec : undefined;
     const duration = meta.duration > 0 ? meta.duration : undefined;

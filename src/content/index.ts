@@ -3,13 +3,19 @@ import {
   type BackgroundMessage,
   type ContentMessage,
   type DropVideoPortMessage,
+  type QuickCopyImageResponse,
 } from '../shared/messages.js';
 import { isBackgroundSender } from '../shared/security.js';
-import { derivePngFilename } from '../shared/storage.js';
+import {
+  derivePngFilename,
+  formatBytes,
+  onSettingsChanged,
+} from '../shared/storage.js';
 import type { ImageShelfState } from '../shared/types.js';
 import { ColorPickerManager } from './color-picker.js';
 import { CustomGifModal } from './custom-modal.js';
 import { ImageDockManager } from './image-dock.js';
+import { QuickVideoPrompt } from './quick-video-prompt.js';
 import { ToastManager } from './toast.js';
 import {
   detectDraggedMediaKind,
@@ -20,6 +26,7 @@ import {
   captureVideoFrameInPage,
   captureVideoInPage,
   extractVideoMetadata,
+  findImageAtPoint,
   findVideoAtPoint,
 } from './video-finder.js';
 
@@ -27,7 +34,10 @@ let lastRightClickedVideoRef: WeakRef<HTMLVideoElement> | null = null;
 let lastHintSent: boolean | null = null;
 let tornDown = false;
 let dropZoneEnabled = true;
+let ctrlRightClickEnabled = true;
+let gifSizeCapMb = 50;
 let internalDragActive = false;
+let unsubscribeSettings: (() => void) | null = null;
 
 function getLastRightClickedVideo(): HTMLVideoElement | null {
   const video = lastRightClickedVideoRef?.deref() ?? null;
@@ -64,7 +74,12 @@ function teardownOrphanedScript(): void {
   window.removeEventListener('drop', onWindowDropOrEnd, false);
   window.removeEventListener('dragend', onWindowDropOrEnd, true);
   window.removeEventListener('blur', onWindowDropOrEnd);
+  if (unsubscribeSettings) {
+    unsubscribeSettings();
+    unsubscribeSettings = null;
+  }
   videoDropZone.hide();
+  quickVideoPrompt.dispose();
   colorPicker.closePrompt();
   customModal.close();
   toastManager.dismissAll();
@@ -126,11 +141,59 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+function base64ToPngBlob(base64: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'image/png' });
+}
+
+async function tryWritePngPromiseToClipboard(
+  blobPromise: Promise<Blob>
+): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.write === 'function' &&
+      typeof ClipboardItem !== 'undefined'
+    ) {
+      await navigator.clipboard.write([
+        new ClipboardItem({ 'image/png': blobPromise }),
+      ]);
+      return true;
+    }
+  } catch {
+    // Fall through to post-resolve fallback or toast notice
+  }
+  return false;
+}
+
+async function tryWritePngBlobToClipboard(blob: Blob): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.write === 'function' &&
+      typeof ClipboardItem !== 'undefined'
+    ) {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return true;
+    }
+  } catch {
+    // Ignore clipboard rejection
+  }
+  return false;
+}
+
 const toastManager = new ToastManager((jobId) => {
   sendToBackground({ type: 'CANCEL_JOB', jobId });
 });
 
 const customModal = new CustomGifModal();
+const quickVideoPrompt = new QuickVideoPrompt();
 
 const colorPicker = new ColorPickerManager(
   (hex, rgb) => {
@@ -331,9 +394,222 @@ function onDocumentMouseDown(event: MouseEvent): void {
   }
 }
 
+async function extractImageBase64InPage(
+  img: HTMLImageElement,
+  src: string
+): Promise<{ mimeType: string; base64Data: string } | null> {
+  if (src.startsWith('data:image/')) {
+    const comma = src.indexOf(',');
+    if (comma > 0) {
+      return {
+        mimeType: src.slice(5, comma).split(';')[0] || 'image/png',
+        base64Data: src.slice(comma + 1),
+      };
+    }
+  }
+
+  if (src.startsWith('blob:')) {
+    try {
+      const resp = await fetch(src);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (blob.size > 0) {
+          const base64Data = await blobToBase64(blob);
+          return { mimeType: blob.type || 'image/png', base64Data };
+        }
+      }
+    } catch {
+      // Fall through to canvas extraction
+    }
+  }
+
+  try {
+    const w = img.naturalWidth || Math.round(img.clientWidth);
+    const h = img.naturalHeight || Math.round(img.clientHeight);
+    if (w > 0 && h > 0) {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, w, h);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png')
+        );
+        if (blob && blob.size > 0) {
+          const base64Data = await blobToBase64(blob);
+          return { mimeType: 'image/png', base64Data };
+        }
+      }
+    }
+  } catch {
+    // Tainted cross-origin canvas; background offscreen fetcher handles HTTP(S) URLs
+  }
+
+  return null;
+}
+
+function handleCtrlRightClickImage(img: HTMLImageElement): void {
+  const src = img.currentSrc || img.src;
+  if (!src) return;
+
+  const suggestedFilename = derivePngFilename(src, window.location.href);
+  const toastId = `qcopy_${Date.now().toString(36)}`;
+
+  const resPromise: Promise<QuickCopyImageResponse | null> = (async () => {
+    if (src.startsWith('data:image/') || src.startsWith('blob:')) {
+      const extracted = await extractImageBase64InPage(img, src);
+      if (!extracted) {
+        return { ok: false, error: 'Could not read image data.' };
+      }
+      return await safeSendMessage<QuickCopyImageResponse>({
+        type: 'QUICK_COPY_IMAGE',
+        mimeType: extracted.mimeType,
+        base64Data: extracted.base64Data,
+        suggestedFilename,
+      });
+    }
+
+    if (/^https?:\/\//i.test(src)) {
+      return await safeSendMessage<QuickCopyImageResponse>({
+        type: 'QUICK_COPY_IMAGE',
+        imageUrl: src,
+        suggestedFilename,
+      });
+    }
+
+    const extracted = await extractImageBase64InPage(img, src);
+    if (!extracted) {
+      return { ok: false, error: 'Unsupported image source.' };
+    }
+    return await safeSendMessage<QuickCopyImageResponse>({
+      type: 'QUICK_COPY_IMAGE',
+      mimeType: extracted.mimeType,
+      base64Data: extracted.base64Data,
+      suggestedFilename,
+    });
+  })();
+
+  // Start clipboard write synchronously inside the trusted Ctrl+right-click gesture
+  // using a Promise-backed ClipboardItem so Chrome keeps user activation across async fetch/decode.
+  const blobPromise = resPromise.then((res) => {
+    if (!res || !res.ok || !res.pngBase64) {
+      throw new Error(res?.error || 'Could not decode image.');
+    }
+    return base64ToPngBlob(res.pngBase64);
+  });
+  // Prevent unhandled rejection if ClipboardItem is unsupported
+  blobPromise.catch(() => {});
+
+  const gestureWritePromise = tryWritePngPromiseToClipboard(blobPromise);
+
+  void Promise.all([resPromise, gestureWritePromise]).then(
+    async ([res, copiedInGesture]) => {
+      if (tornDown) return;
+      if (!res || !res.ok || !res.pngBase64) {
+        toastManager.update({
+          jobId: toastId,
+          category: 'image',
+          phase: 'error',
+          percent: 0,
+          label: 'Could not copy image',
+          error: res?.error || 'Image could not be copied.',
+        });
+        return;
+      }
+
+      let copied = copiedInGesture;
+      if (!copied) {
+        copied = await tryWritePngBlobToClipboard(base64ToPngBlob(res.pngBase64));
+      }
+
+      const dims = res.width && res.height ? `${res.width}×${res.height}` : '';
+      const sizeStr = res.bytes ? formatBytes(res.bytes) : '';
+      const detailParts = [res.filename || suggestedFilename, dims, sizeStr].filter(Boolean);
+
+      toastManager.update({
+        jobId: toastId,
+        category: 'image',
+        phase: copied ? 'done' : 'error',
+        percent: copied ? 100 : 0,
+        label: copied ? 'Copied image to clipboard' : 'Clipboard write blocked',
+        detail: copied ? detailParts.join(' · ') : undefined,
+        error: copied
+          ? undefined
+          : 'Click Copy on the top-right dock to copy this png.',
+      });
+    }
+  );
+}
+
 function onDocumentContextMenu(event: MouseEvent): void {
   if (!event.isTrusted || tornDown) return;
   trackPointerMedia(event);
+
+  if (
+    !ctrlRightClickEnabled ||
+    !event.ctrlKey ||
+    event.altKey ||
+    event.metaKey ||
+    event.button !== 2
+  ) {
+    return;
+  }
+
+  quickVideoPrompt.close();
+
+  // Prioritize direct <video> or direct <img> hits, then overlay-covered videos, then overlay-covered images
+  let hitVideo: HTMLVideoElement | null = null;
+  let hitImage: HTMLImageElement | null = null;
+
+  if (event.target instanceof HTMLVideoElement) {
+    hitVideo = event.target;
+  } else if (event.target instanceof HTMLImageElement) {
+    hitImage = findImageAtPoint(event.clientX, event.clientY, event.target);
+  }
+
+  if (!hitVideo && !hitImage) {
+    const videoCandidate = findVideoAtPoint(
+      event.clientX,
+      event.clientY,
+      event.target
+    );
+    if (videoCandidate.video) {
+      hitVideo = videoCandidate.video;
+    } else {
+      hitImage = findImageAtPoint(event.clientX, event.clientY, event.target);
+    }
+  }
+
+  if (hitVideo) {
+    event.preventDefault();
+    event.stopPropagation();
+    lastRightClickedVideoRef = new WeakRef(hitVideo);
+    const duration =
+      Number.isFinite(hitVideo.duration) && hitVideo.duration > 0
+        ? hitVideo.duration
+        : 0;
+    quickVideoPrompt.open(
+      event.clientX,
+      event.clientY,
+      {
+        width: hitVideo.videoWidth || Math.round(hitVideo.clientWidth) || 0,
+        height: hitVideo.videoHeight || Math.round(hitVideo.clientHeight) || 0,
+        duration,
+        sizeCapMb: gifSizeCapMb,
+      },
+      (mode) => {
+        sendToBackground({ type: 'QUICK_VIDEO_ACTION', mode });
+      }
+    );
+    return;
+  }
+
+  if (hitImage) {
+    event.preventDefault();
+    event.stopPropagation();
+    handleCtrlRightClickImage(hitImage);
+  }
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -434,11 +710,13 @@ function syncContentBootstrap(): void {
     state?: ImageShelfState;
     dropZoneEnabled?: boolean;
     imageCompressCapMb?: number;
+    ctrlRightClickEnabled?: boolean;
+    gifSizeCapMb?: number;
   }>({
     type: 'GET_CONTENT_BOOTSTRAP',
   }).then((res) => {
     if (!res) return;
-    if (res.state) {
+    if (window === window.top && res.state) {
       if (res.state.items.length > 0) {
         imageDock.show(res.state, false);
       } else {
@@ -454,6 +732,15 @@ function syncContentBootstrap(): void {
     if (typeof res.imageCompressCapMb === 'number') {
       videoDropZone.setImageCompressCapMb(res.imageCompressCapMb);
     }
+    if (typeof res.ctrlRightClickEnabled === 'boolean') {
+      ctrlRightClickEnabled = res.ctrlRightClickEnabled;
+      if (!ctrlRightClickEnabled) {
+        quickVideoPrompt.close();
+      }
+    }
+    if (typeof res.gifSizeCapMb === 'number' && Number.isFinite(res.gifSizeCapMb)) {
+      gifSizeCapMb = Math.max(1, Math.min(500, Math.round(res.gifSizeCapMb)));
+    }
   });
 }
 
@@ -464,10 +751,30 @@ function onVisibilityChange(): void {
 }
 
 document.addEventListener('mousedown', onDocumentMouseDown, { capture: true, passive: true });
-document.addEventListener('contextmenu', onDocumentContextMenu, { capture: true, passive: true });
+document.addEventListener('contextmenu', onDocumentContextMenu, { capture: true, passive: false });
 document.addEventListener('copy', onDocumentCopy, { capture: true, passive: true });
 
 if (isExtensionContextValid()) {
+  try {
+    unsubscribeSettings = onSettingsChanged((next) => {
+      if (tornDown) return;
+      ctrlRightClickEnabled = next.enableCtrlRightClick;
+      if (!ctrlRightClickEnabled) {
+        quickVideoPrompt.close();
+      }
+      gifSizeCapMb = Math.max(1, Math.min(500, Math.round(next.gifDefaults.sizeCapMb || 50)));
+      if (window === window.top) {
+        dropZoneEnabled = next.enableVideoDropZone;
+        if (!dropZoneEnabled) {
+          videoDropZone.hide();
+        }
+        videoDropZone.setImageCompressCapMb(next.imageShelf.compressCapMb);
+      }
+    });
+  } catch {
+    // Ignore restricted storage contexts
+  }
+
   chrome.runtime.onMessage.addListener(
     (
       rawMessage: ContentMessage,
@@ -594,9 +901,9 @@ if (isExtensionContextValid()) {
   );
 }
 
-// Sync persistent PNG stack and media drop-zone preference in one call on top frame
+// Sync settings across all frames; top frame also syncs persistent PNG stack and drop zone
+syncContentBootstrap();
 if (window === window.top) {
-  syncContentBootstrap();
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('dragstart', onWindowDragStart, { capture: true, passive: true });
   window.addEventListener('dragenter', onWindowDragEnter, { capture: true, passive: true });

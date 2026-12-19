@@ -754,6 +754,78 @@ def run_e2e():
             assert boom_res["bytes"] > 100 and boom_res["frames"] >= 4
             print(f"[E2E] Boomerang 2x GIF verified: {boom_res}")
 
+            # 12) Verify Ctrl+Right-Click on <img> auto-copies PNG to clipboard & updates dock
+            context.grant_permissions(
+                ["clipboard-read", "clipboard-write"],
+                origin=f"http://127.0.0.1:{port}",
+            )
+            sw.evaluate(
+                """async ({ tabId }) => {
+                  await chrome.tabs.sendMessage(tabId, { type: 'HIDE_IMAGE_SHELF' }, { frameId: 0 });
+                }""",
+                {"tabId": tab_id},
+            )
+            page.wait_for_selector("#extools-image-dock-host", state="detached", timeout=5000)
+            page.bring_to_front()
+            page.wait_for_timeout(150)
+            page.keyboard.down("Control")
+            page.click("#test-image", button="right")
+            page.keyboard.up("Control")
+
+            page.wait_for_selector("#extools-image-dock-host", timeout=8000)
+            clip_types = []
+            clip_deadline = time.time() + 5
+            while time.time() < clip_deadline:
+                clip_types = page.evaluate(
+                    """async () => {
+                      const items = await navigator.clipboard.read();
+                      const types = [];
+                      for (const item of items) {
+                        for (const t of item.types) types.push(t);
+                      }
+                      return types;
+                    }"""
+                )
+                if "image/png" in clip_types:
+                    break
+                time.sleep(0.15)
+            assert "image/png" in clip_types, f"Expected image/png on clipboard, got: {clip_types}"
+            print(f"[E2E] Ctrl+Right-Click image auto-copy verified: clipboard={clip_types}")
+
+            # 13) Verify Ctrl+Right-Click on overlay-covered <video> opens quick GIF prompt and runs capped conversion
+            before_jobs = sw.evaluate(
+                """async () => {
+                  const res = await chrome.storage.local.get('extools_history_v1');
+                  return (res.extools_history_v1 || []).length;
+                }"""
+            )
+            page.keyboard.down("Control")
+            page.click("#transparent-overlay", button="right")
+            page.keyboard.up("Control")
+            page.wait_for_selector("#extools-quick-video-prompt-host", timeout=6000)
+            print("[E2E] Ctrl+Right-Click quick video prompt opened!")
+
+            # Trigger option 2 ("Download as gif (compressed to 50mb)") via keyboard shortcut
+            page.keyboard.press("2")
+            page.wait_for_selector(
+                "#extools-quick-video-prompt-host", state="detached", timeout=5000
+            )
+            # Wait for conversion to finish and record in history
+            deadline = time.time() + 20
+            after_jobs = before_jobs
+            while time.time() < deadline:
+                after_jobs = sw.evaluate(
+                    """async () => {
+                      const res = await chrome.storage.local.get('extools_history_v1');
+                      return (res.extools_history_v1 || []).length;
+                    }"""
+                )
+                if after_jobs > before_jobs:
+                    break
+                time.sleep(0.35)
+            assert after_jobs > before_jobs, "Quick video prompt conversion did not complete"
+            print(f"[E2E] Ctrl+Right-Click video prompt capped GIF conversion verified! ({before_jobs} -> {after_jobs} jobs)")
+
             context.close()
             print("[E2E] ALL CHECKS PASSED!")
     finally:

@@ -35,6 +35,17 @@ export type BackgroundMessage =
       suggestedFilename?: string;
     }
   | {
+      type: 'QUICK_COPY_IMAGE';
+      imageUrl?: string;
+      mimeType?: string;
+      base64Data?: string;
+      suggestedFilename?: string;
+    }
+  | {
+      type: 'QUICK_VIDEO_ACTION';
+      mode: 'standard' | 'capped';
+    }
+  | {
       type: 'DROP_IMAGE_BASE64';
       mode: 'png' | 'compress';
       mimeType: string;
@@ -279,3 +290,14 @@ export interface InPageFrameCaptureResponse {
   tainted?: boolean;
   error?: string;
 }
+
+export interface QuickCopyImageResponse {
+  ok: boolean;
+  pngBase64?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  filename?: string;
+  error?: string;
+}
+

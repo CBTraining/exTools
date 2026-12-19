@@ -225,6 +225,42 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
 
+      case 'QUICK_COPY_IMAGE': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) {
+          sendResponse({ ok: false, error: 'Invalid sender' });
+          return false;
+        }
+        const pageUrl = sender.url ?? sender.tab?.url ?? '';
+        void imageShelfManager
+          .quickCopyImage(tabId, pageUrl, {
+            imageUrl: rawMessage.imageUrl,
+            mimeType: rawMessage.mimeType,
+            base64Data: rawMessage.base64Data,
+            suggestedFilename: rawMessage.suggestedFilename,
+          })
+          .then((result) => sendResponse(result));
+        return true;
+      }
+
+      case 'QUICK_VIDEO_ACTION': {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) return false;
+        const frameId = sender.frameId ?? 0;
+        const pageUrl = sender.url ?? sender.tab?.url ?? '';
+        const mode = rawMessage.mode === 'capped' ? 'capped' : 'standard';
+        void getSettings().then((settings) =>
+          jobManager.startInstantConversionFromTab(
+            tabId,
+            frameId,
+            pageUrl,
+            settings,
+            mode
+          )
+        );
+        return false;
+      }
+
       case 'DROP_IMAGE_BASE64': {
         const tabId = sender.tab?.id;
         if (tabId === undefined) return false;
@@ -239,21 +275,30 @@ chrome.runtime.onMessage.addListener(
       }
 
       case 'GET_CONTENT_BOOTSTRAP': {
-        if (sender.tab?.id === undefined || (sender.frameId ?? 0) !== 0) {
+        if (sender.tab?.id === undefined) {
           sendResponse({
             state: { items: [], activeToken: null },
             dropZoneEnabled: false,
             imageCompressCapMb: 10,
+            ctrlRightClickEnabled: true,
+            gifSizeCapMb: 50,
           });
           return false;
         }
-        void Promise.all([imageShelfManager.getActiveShelfState(), getSettings()]).then(
-          ([state, settings]) =>
-            sendResponse({
-              state,
-              dropZoneEnabled: settings.enableVideoDropZone,
-              imageCompressCapMb: settings.imageShelf.compressCapMb,
-            })
+        const isTopFrame = (sender.frameId ?? 0) === 0;
+        void Promise.all([
+          isTopFrame
+            ? imageShelfManager.getActiveShelfState()
+            : Promise.resolve({ items: [], activeToken: null }),
+          getSettings(),
+        ]).then(([state, settings]) =>
+          sendResponse({
+            state,
+            dropZoneEnabled: isTopFrame && settings.enableVideoDropZone,
+            imageCompressCapMb: settings.imageShelf.compressCapMb,
+            ctrlRightClickEnabled: settings.enableCtrlRightClick,
+            gifSizeCapMb: settings.gifDefaults.sizeCapMb,
+          })
         );
         return true;
       }

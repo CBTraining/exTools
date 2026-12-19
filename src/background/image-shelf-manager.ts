@@ -935,6 +935,111 @@ export class ImageShelfManager {
   }
 
   /**
+   * Triggered by Ctrl+right-click on an image in a webpage.
+   * Converts the image locally to lossless PNG, updates the top-right dock when enabled,
+   * and returns the PNG payload so the content script can write it directly to clipboard
+   * inside the active user gesture.
+   */
+  async quickCopyImage(
+    tabId: number,
+    pageUrl: string,
+    params: {
+      imageUrl?: string;
+      mimeType?: string;
+      base64Data?: string;
+      suggestedFilename?: string;
+    }
+  ): Promise<{
+    ok: boolean;
+    pngBase64?: string;
+    width?: number;
+    height?: number;
+    bytes?: number;
+    filename?: string;
+    error?: string;
+  }> {
+    if (!this.tryAcquireTabSlot(tabId)) {
+      return { ok: false, error: 'Already copying an image in this tab.' };
+    }
+
+    try {
+      const settings = await getSettings();
+      let res: ImageOffscreenResult;
+      const filename = sanitizePngFilename(
+        params.suggestedFilename ||
+          derivePngFilename(params.imageUrl, pageUrl)
+      );
+
+      if (typeof params.base64Data === 'string' && params.base64Data.length > 0) {
+        if (params.base64Data.length > MAX_INPAGE_BASE64_CHARS) {
+          return { ok: false, error: 'Image exceeds the safe size limit.' };
+        }
+        const requestId = generateToken('qimg');
+        res = await this.callOffscreenImage(requestId, {
+          type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
+          requestId,
+          mimeType: params.mimeType || 'image/png',
+          base64Data: params.base64Data,
+          format: 'png',
+        });
+      } else if (params.imageUrl && params.imageUrl.startsWith('data:image/')) {
+        const comma = params.imageUrl.indexOf(',');
+        if (comma <= 0) {
+          return { ok: false, error: 'Malformed image data URL.' };
+        }
+        const mime = params.imageUrl.slice(5, comma).split(';')[0] || 'image/png';
+        const base64Data = params.imageUrl.slice(comma + 1);
+        if (base64Data.length > MAX_INPAGE_BASE64_CHARS) {
+          return { ok: false, error: 'Image exceeds the safe size limit.' };
+        }
+        const requestId = generateToken('qimg');
+        res = await this.callOffscreenImage(requestId, {
+          type: 'OFFSCREEN_CONVERT_IMAGE_BASE64',
+          requestId,
+          mimeType: mime,
+          base64Data,
+          format: 'png',
+        });
+      } else if (params.imageUrl) {
+        const allowPrivateNetwork = isLocalPageOrigin(pageUrl);
+        if (!isSafeFetchTarget(params.imageUrl, allowPrivateNetwork)) {
+          return { ok: false, error: 'Blocked unsafe or private network image url.' };
+        }
+        const requestId = generateToken('qimg');
+        res = await this.callOffscreenImage(requestId, {
+          type: 'OFFSCREEN_CONVERT_IMAGE_URL',
+          requestId,
+          imageUrl: params.imageUrl,
+          includeCredentials: isSameOriginUrl(params.imageUrl, pageUrl),
+          allowPrivateNetwork,
+          format: 'png',
+        });
+      } else {
+        return { ok: false, error: 'No image source available.' };
+      }
+
+      if (!res.ok || !res.pngBase64 || !res.bytes) {
+        return { ok: false, error: res.error || 'Could not decode image.' };
+      }
+
+      if (settings.imageShelf.enabled) {
+        await this.activateGlobalShelf(tabId, res, filename, false);
+      }
+
+      return {
+        ok: true,
+        pngBase64: res.pngBase64,
+        width: res.width ?? 0,
+        height: res.height ?? 0,
+        bytes: res.bytes,
+        filename,
+      };
+    } finally {
+      this.releaseTabSlot(tabId);
+    }
+  }
+
+  /**
    * Downloads any PNG item in the global stack matching shelfToken.
    */
   async downloadShelfPng(shelfToken: string): Promise<boolean> {

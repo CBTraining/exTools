@@ -24,6 +24,7 @@ const defaultMaxDurationEl = document.getElementById('defaultMaxDuration') as HT
 const defaultDitherEl = document.getElementById('defaultDither') as HTMLInputElement;
 const detectOverlayVideosEl = document.getElementById('detectOverlayVideos') as HTMLInputElement;
 const enableVideoDropZoneEl = document.getElementById('enableVideoDropZone') as HTMLInputElement;
+const enableCtrlRightClickEl = document.getElementById('enableCtrlRightClick') as HTMLInputElement;
 
 let currentSettings: ExtensionSettings | null = null;
 let statusTimer: number | null = null;
@@ -145,6 +146,7 @@ function renderSettingsControls(settings: ExtensionSettings): void {
   defaultDitherEl.checked = settings.gifDefaults.dither;
   detectOverlayVideosEl.checked = settings.detectOverlayVideos;
   enableVideoDropZoneEl.checked = settings.enableVideoDropZone;
+  enableCtrlRightClickEl.checked = settings.enableCtrlRightClick;
 }
 
 function renderRecentJobs(jobs: RecentJobRecord[]): void {
@@ -253,6 +255,7 @@ function bindEvents(): void {
       },
       detectOverlayVideos: detectOverlayVideosEl.checked,
       enableVideoDropZone: enableVideoDropZoneEl.checked,
+      enableCtrlRightClick: enableCtrlRightClickEl.checked,
     });
   };
 
@@ -266,6 +269,7 @@ function bindEvents(): void {
   defaultDitherEl.addEventListener('change', syncAllSettings);
   detectOverlayVideosEl.addEventListener('change', syncAllSettings);
   enableVideoDropZoneEl.addEventListener('change', syncAllSettings);
+  enableCtrlRightClickEl.addEventListener('change', syncAllSettings);
 
   resetBtn.addEventListener('mousedown', () => {
     resetting = true;

@@ -33,6 +33,8 @@ export interface ExtensionSettings {
   detectOverlayVideos: boolean;
   /** Show a floating drop zone when dragging local videos or images into the browser window */
   enableVideoDropZone: boolean;
+  /** Enable Ctrl+right-click quick actions (auto-copy image or prompt video to gif) */
+  enableCtrlRightClick: boolean;
 }
 
 export interface GifConversionOptions {

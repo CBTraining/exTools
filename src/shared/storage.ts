@@ -42,6 +42,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   },
   detectOverlayVideos: true,
   enableVideoDropZone: true,
+  enableCtrlRightClick: true,
 };
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
@@ -160,6 +161,10 @@ export function mergeSettings(
       typeof stored.enableVideoDropZone === 'boolean'
         ? stored.enableVideoDropZone
         : DEFAULT_SETTINGS.enableVideoDropZone,
+    enableCtrlRightClick:
+      typeof stored.enableCtrlRightClick === 'boolean'
+        ? stored.enableCtrlRightClick
+        : DEFAULT_SETTINGS.enableCtrlRightClick,
   };
 }
 
@@ -195,6 +200,8 @@ export async function saveSettings(
       patch.detectOverlayVideos ?? current.detectOverlayVideos,
     enableVideoDropZone:
       patch.enableVideoDropZone ?? current.enableVideoDropZone,
+    enableCtrlRightClick:
+      patch.enableCtrlRightClick ?? current.enableCtrlRightClick,
   });
   await chrome.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next });
   return next;
